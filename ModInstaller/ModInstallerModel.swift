@@ -105,7 +105,8 @@ final class ModInstallerModel: ObservableObject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             guard let detected = Self.detectResourceRoot(url) else {
-                throw NSError(domain: "ModInstaller", code: 1, userInfo: [NSLocalizedDescriptionKey: "ไม่พบโฟลเดอร์ MOD: ต้องมีโฟลเดอร์ Databin, Ages, AssetRefs หรือ Prefab_Characters"])
+                let inside = Self.topLevelPreview(url)
+                throw NSError(domain: "ModInstaller", code: 1, userInfo: [NSLocalizedDescriptionKey: "ไม่พบโฟลเดอร์ MOD ใน '\(url.lastPathComponent)': ต้องมีโฟลเดอร์ Ages, AssetRefs, Databin หรือ Prefab_Characters ข้างใน ไฟล์ที่พบ: \(inside)"])
             }
             let container = detected.root
 
@@ -167,7 +168,8 @@ final class ModInstallerModel: ObservableObject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             guard let detected = Self.detectResourceRoot(url) else {
-                throw NSError(domain: "ModInstaller", code: 4, userInfo: [NSLocalizedDescriptionKey: "โฟลเดอร์ที่เลือกไม่ใช่โฟลเดอร์เกม: ไม่พบโฟลเดอร์ Databin, Ages, AssetRefs หรือ Prefab_Characters"])
+                let inside = Self.topLevelPreview(url)
+                throw NSError(domain: "ModInstaller", code: 4, userInfo: [NSLocalizedDescriptionKey: "โฟลเดอร์ที่เลือก ('\(url.lastPathComponent)') ไม่ใช่โฟลเดอร์เกม: ไม่พบโฟลเดอร์ Ages, AssetRefs, Databin หรือ Prefab_Characters ข้างใน ไฟล์ที่พบ: \(inside)"])
             }
             let gameRoot = detected.root
             let rel = Self.relativePath(of: gameRoot, from: url)
@@ -497,6 +499,16 @@ final class ModInstallerModel: ObservableObject {
         }
         if let b = best { return (b.root, b.found) }
         return nil
+    }
+
+    nonisolated static func topLevelPreview(_ url: URL, limit: Int = 8) -> String {
+        let fm = FileManager.default
+        let items = ((try? fm.contentsOfDirectory(atPath: url.path)) ?? [])
+            .filter { !$0.hasPrefix(".") }
+            .sorted()
+        if items.isEmpty { return "(ไม่มีอะไรอยู่ข้างใน)" }
+        let list = items.prefix(limit).joined(separator: ", ")
+        return items.count > limit ? list + ", ..." : list
     }
 
     nonisolated static func collectFiles(root: URL) throws -> [(rel: String, url: URL)] {

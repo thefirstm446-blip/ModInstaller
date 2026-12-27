@@ -2,8 +2,13 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var model = ModInstallerModel()
-    @State private var showModPicker = false
-    @State private var showGamePicker = false
+    @State private var pendingPicker: PickerTarget?
+    @AppStorage("didShowPickerHint") private var didShowPickerHint = false
+
+    private enum PickerTarget: String, Identifiable {
+        case game, mod
+        var id: String { rawValue }
+    }
 
     private let cyan = Color(red: 0.0, green: 0.9, blue: 1.0)
     private let purple = Color(red: 0.62, green: 0.38, blue: 1.0)
@@ -24,6 +29,8 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     header
+                    if let warning = AppIdentity.signingWarningText { warningCard(warning) }
+                    howToCard
                     gameCard
                     modCard
                     statsCard
@@ -39,12 +46,71 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $showModPicker) {
-            FolderPicker { url in model.selectMod(url: url) }
+        .alert(item: $pendingPicker) { target in
+            Alert(
+                title: Text("วิธีเลือกโฟลเดอร์"),
+                message: Text("1. แตะชื่อโฟลเดอร์เพื่อเข้าไปข้างใน\n2. ถึงโฟลเดอร์ที่ต้องการแล้ว แตะปุ่ม \"เปิด\" (Open) มุมขวาล่าง\n\nการแตะที่โฟลเดอร์คือการเข้าไปข้างใน ไม่ได้เลือกโฟลเดอร์"),
+                primaryButton: .default(Text("เข้าใจแล้ว เปิดหน้าต่างเลือก")) {
+                    didShowPickerHint = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        presentPicker(target)
+                    }
+                },
+                secondaryButton: .cancel(Text("ยกเลิก"))
+            )
         }
-        .sheet(isPresented: $showGamePicker) {
-            FolderPicker { url in model.selectGame(url: url) }
+    }
+
+    private func requestPicker(_ target: PickerTarget) {
+        if didShowPickerHint {
+            presentPicker(target)
+        } else {
+            pendingPicker = target
         }
+    }
+
+    private func presentPicker(_ target: PickerTarget) {
+        FolderPicker.present { url in
+            switch target {
+            case .game: model.selectGame(url: url)
+            case .mod: model.selectMod(url: url)
+            }
+        } onFail: { message in
+            model.errorMessage = message
+        }
+    }
+
+    private var howToCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("วิธีใช้งาน", systemImage: "info.circle.fill")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(cyan)
+            Text("1. กด SELECT GAME FOLDER แล้วเลือกโฟลเดอร์เกม\n2. กด SELECT MOD FOLDER แล้วเลือกโฟลเดอร์ MOD\n3. กด INSTALL MOD\nในหน้าต่างเลือกโฟลเดอร์: แตะโฟลเดอร์เพื่อเข้าไปข้างใน พอถึงโฟลเดอร์ที่ต้องการแล้ว แตะปุ่ม เปิด (Open) มุมขวาล่าง")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+    }
+
+    private func warningCard(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(Color.orange.opacity(0.15))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.orange.opacity(0.4), lineWidth: 1))
+        )
     }
 
     private var cardBackground: some View {
@@ -106,7 +172,7 @@ struct ContentView: View {
                 folderChips(names: model.gameFolders)
             }
             Button {
-                showGamePicker = true
+                requestPicker(.game)
             } label: {
                 Label("SELECT GAME FOLDER", systemImage: "folder")
                     .font(.subheadline.weight(.bold))
@@ -116,6 +182,9 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .tint(purple.opacity(0.9))
             .disabled(model.isWorking)
+            Text("ในหน้าต่างเลือก: เข้าไปในโฟลเดอร์เกม แล้วแตะ เปิด (Open) มุมขวาล่าง")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.6))
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -163,7 +232,7 @@ struct ContentView: View {
                     .foregroundStyle(.orange.opacity(0.9))
             }
             Button {
-                showModPicker = true
+                requestPicker(.mod)
             } label: {
                 Label("SELECT MOD FOLDER", systemImage: "folder.badge.plus")
                     .font(.subheadline.weight(.bold))
@@ -174,6 +243,9 @@ struct ContentView: View {
             .tint(cyan.opacity(0.75))
             .foregroundStyle(.black)
             .disabled(model.isWorking)
+            Text("ในหน้าต่างเลือก: เข้าไปในโฟลเดอร์ MOD แล้วแตะ เปิด (Open) มุมขวาล่าง")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.6))
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
