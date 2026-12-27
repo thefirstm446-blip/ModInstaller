@@ -524,7 +524,7 @@ final class ModInstallerModel: ObservableObject {
                 }
                 let gameRoot: URL
                 if inApp {
-                    let rel = relGameRoot.isEmpty ? (UserDefaults.standard.string(forKey: gameRootRelKey) ?? "") : relGameRoot
+                    let rel = relGameRoot.isEmpty ? (UserDefaults.standard.string(forKey: "gameRootRelativePath") ?? "") : relGameRoot
                     gameRoot = docs.appendingPathComponent(rel, isDirectory: true)
                 } else {
                     guard let bookmark = bookmark else {
