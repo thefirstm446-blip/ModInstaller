@@ -1,0 +1,29 @@
+name: ModInstaller
+options:
+  bundleIdPrefix: com.lunyx
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+
+targets:
+  ModInstaller:
+    type: application
+    platform: iOS
+    sources:
+      - path: ModInstaller
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lunyx.modinstaller
+        PRODUCT_NAME: ModInstaller
+        INFOPLIST_FILE: Support/Info.plist
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGNING_ALLOWED: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
