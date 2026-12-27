@@ -31,6 +31,7 @@ struct ContentView: View {
                 VStack(spacing: 16) {
                     header
                     howToCard
+                    signingCard
                     appFolderCard
                     gameCard
                     modCard
@@ -97,6 +98,48 @@ struct ContentView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground)
+    }
+
+    @ViewBuilder
+    private var signingCard: some View {
+        let info = SigningInfo.current
+        if info.pickerBlocked {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("หน้าต่างเลือกโฟลเดอร์จะไม่ทำงาน", systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.orange)
+                if info.bundleMismatch, let part = info.appIDBundlePart {
+                    Text("bundle id ของแอป (\(info.bundleID)) ไม่ตรงกับ App ID ของใบรับรอง (\(part))")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("วิธีแก้: ใน ESign หน้าเซ็น IPA แตะ App info → แก้ Bundle ID เป็น \(part) → เซ็นและติดตั้งใหม่")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("(หรือใช้ใบรับรองที่มี App ID เป็น * ซึ่งใช้ bundle id อะไรก็ได้)")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                if !info.hasFileAccess {
+                    Text("ใบรับรองไม่มีสิทธิ์เข้าถึงไฟล์ที่เลือก (com.apple.security.files.user-selected.read-write) หน้าต่างเลือกโฟลเดอร์จะส่งโฟลเดอร์กลับมาไม่ได้")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("ต้องใช้ใบรับรองที่มีสิทธิ์นี้ หรือใช้วิธี USE APP FOLDER ด้านล่าง")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color.orange.opacity(0.14))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.orange.opacity(0.45), lineWidth: 1))
+            )
+        }
     }
 
     private var appFolderCard: some View {
