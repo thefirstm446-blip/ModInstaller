@@ -13,18 +13,20 @@ enum FolderPicker {
         onPick: @escaping @MainActor (URL) -> Void,
         onFail: @escaping @MainActor (String) -> Void
     ) {
-        guard active == nil, let host = topViewController() else {
+        guard let host = topViewController() else {
             onFail("ไม่สามารถเปิดหน้าต่างเลือกโฟลเดอร์ได้ในตอนนี้ ลองใหม่อีกครั้ง")
             return
         }
+        // A picker is already on screen: ignore the extra tap.
+        if host is UIDocumentPickerViewController { return }
         let coordinator = FolderPickerCoordinator(onPick: onPick, onFail: onFail)
         active = coordinator
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
         picker.delegate = coordinator
         picker.allowsMultipleSelection = false
         coordinator.picker = picker
-        picker.presentationController?.delegate = coordinator
         host.present(picker, animated: true)
+        picker.presentationController?.delegate = coordinator
     }
 
     fileprivate static func finish() {
