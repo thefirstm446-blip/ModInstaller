@@ -74,7 +74,7 @@ final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdapt
             controller.dismiss(animated: true) {
                 Task { @MainActor in
                     FolderPicker.finish()
-                    self.onFail("iOS ไม่ได้ส่งโฟลเดอร์ที่เลือกกลับมา (รายการว่าง) แอปอาจถูกเซ็นด้วย App ID ที่ไม่ตรงกับ bundle id ให้เซ็นใหม่แล้วลองอีกครั้ง")
+                    self.onFail("iOS ไม่ได้ส่งโฟลเดอร์ที่เลือกกลับมา (รายการว่าง) แอปอาจถูกเซ็นด้วย App ID ที่ไม่ตรงกับ bundle id ถ้าใช้ไม่ได้ ให้ใช้วิธี USE APP FOLDER แทน")
                 }
             }
         }
@@ -90,6 +90,6 @@ final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdapt
         guard !handled else { return }
         handled = true
         FolderPicker.finish()
-        onFail("หน้าต่างเลือกโฟลเดอร์ปิดก่อนได้รับโฟลเดอร์ ถ้าแตะปุ่ม เปิด แล้วไม่มีอะไรเกิดขึ้น ให้ตรวจสอบแถบเตือนเรื่องการเซ็นแอปด้านบน หรือลองเลือกโฟลเดอร์อื่น")
+        onFail("หน้าต่างเลือกโฟลเดอร์ปิดก่อนได้รับโฟลเดอร์ ถ้าแตะปุ่ม เปิด แล้วไม่มีอะไรเกิดขึ้น ให้ใช้วิธี USE APP FOLDER แทน")
     }
 }

@@ -40,9 +40,9 @@ jobs:
         run: |
           brew install ldid || true
           APP=build/Build/Products/Release-iphoneos/ModInstaller.app
-          codesign --force --sign - --timestamp=none "$APP"
+          codesign --force --sign - --timestamp=none --entitlements Support/ModInstaller.entitlements "$APP"
           if command -v ldid >/dev/null 2>&1; then
-            ldid -S "$APP/ModInstaller"
+            ldid -S"Support/ModInstaller.entitlements" "$APP/ModInstaller"
           fi
           codesign -dv "$APP" 2>&1 || true
 

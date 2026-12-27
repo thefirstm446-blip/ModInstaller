@@ -53,7 +53,12 @@ final class ModInstallerModel: ObservableObject {
     private let gameBookmarkKey = "gameFolderBookmark"
     private let gameRootRelKey = "gameRootRelativePath"
     private let gameNameKey = "gameFolderName"
+    private let gameInAppKey = "gameRootInAppDocuments"
     private let modNameKey = "modName"
+
+    /// Names of the folders the user puts inside the app folder (Files app > On My iPhone > MOD Installer).
+    static let appGameFolderNames = ["game", "rov"]
+    static let appModFolderNames = ["mod", "mods"]
 
     var documentsURL: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -67,17 +72,35 @@ final class ModInstallerModel: ObservableObject {
         documentsURL.appendingPathComponent("Backups", isDirectory: true)
     }
 
+    var gameInAppFolder: Bool { defaults.bool(forKey: gameInAppKey) }
+
     var canInstall: Bool {
-        modReady && gameReady && !isWorking && defaults.data(forKey: gameBookmarkKey) != nil
+        guard modReady && gameReady && !isWorking else { return false }
+        return gameInAppFolder || defaults.data(forKey: gameBookmarkKey) != nil
     }
 
     init() {
         gameName = defaults.string(forKey: gameNameKey) ?? ""
         gameRootDisplay = defaults.string(forKey: gameRootRelKey) ?? ""
-        if defaults.data(forKey: gameBookmarkKey) != nil && !gameRootDisplay.isEmpty {
+        let inApp = defaults.bool(forKey: gameInAppKey)
+        let appPath = inApp && !gameRootDisplay.isEmpty
+            ? documentsURL.appendingPathComponent(gameRootDisplay, isDirectory: true).path
+            : ""
+        var appFolderExists = false
+        if !appPath.isEmpty {
+            var isDir: ObjCBool = false
+            appFolderExists = fm.fileExists(atPath: appPath, isDirectory: &isDir) && isDir.boolValue
+        }
+        if (defaults.data(forKey: gameBookmarkKey) != nil || (inApp && appFolderExists)) && !gameRootDisplay.isEmpty {
             gameReady = true
             gameFolders = defaults.stringArray(forKey: "gameFolderList") ?? []
             statusText = "พร้อมติดตั้ง: เลือก MOD แล้วกด INSTALL MOD"
+        } else if inApp {
+            // The Game folder in the app folder was removed.
+            gameName = ""
+            gameRootDisplay = ""
+            defaults.removeObject(forKey: gameInAppKey)
+            defaults.set("", forKey: gameRootRelKey)
         }
         if fm.fileExists(atPath: currentModURL.path) {
             let files = (try? Self.collectFiles(root: currentModURL)) ?? []
@@ -95,6 +118,7 @@ final class ModInstallerModel: ObservableObject {
             }
         }
         refreshBackups()
+        refreshAppFolderListing()
     }
 
     // MARK: - Select MOD folder
@@ -174,34 +198,116 @@ final class ModInstallerModel: ObservableObject {
             let gameRoot = detected.root
             let rel = Self.relativePath(of: gameRoot, from: url)
             let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-            defaults.set(bookmark, forKey: gameBookmarkKey)
-            defaults.set(rel, forKey: gameRootRelKey)
-            defaults.set(url.lastPathComponent, forKey: gameNameKey)
-            defaults.set(detected.found, forKey: "gameFolderList")
-            gameName = url.lastPathComponent
-            gameRootDisplay = rel.isEmpty ? url.lastPathComponent : url.lastPathComponent + "/" + rel
-            gameFolders = detected.found
-            gameReady = true
-            errorMessage = nil
+            let display = rel.isEmpty ? url.lastPathComponent : url.lastPathComponent + "/" + rel
+            applyGame(name: url.lastPathComponent, rootRel: rel, display: display, found: detected.found, bookmark: bookmark, inApp: false)
             installSummary = nil
             restoreSummary = nil
-            let missing = requiredFolderNames.filter { name in !detected.found.contains(name) }
-            if missing.isEmpty {
-                statusText = "โฟลเดอร์เกมถูกต้อง: พบครบ 4 โฟลเดอร์หลัก"
-            } else {
-                statusText = "โฟลเดอร์เกมถูกต้อง (ขาด: \(missing.joined(separator: ", ")))"
-            }
         } catch {
             errorMessage = "เลือกโฟลเดอร์เกมไม่สำเร็จ: \(error.localizedDescription)"
         }
+    }
+
+    private func applyGame(name: String, rootRel: String, display: String, found: [String], bookmark: Data?, inApp: Bool) {
+        if let b = bookmark {
+            defaults.set(b, forKey: gameBookmarkKey)
+        } else {
+            defaults.removeObject(forKey: gameBookmarkKey)
+        }
+        defaults.set(rootRel, forKey: gameRootRelKey)
+        defaults.set(inApp, forKey: gameInAppKey)
+        defaults.set(name, forKey: gameNameKey)
+        defaults.set(found, forKey: "gameFolderList")
+        gameName = name
+        gameRootDisplay = display
+        gameFolders = found
+        gameReady = true
+        let missing = requiredFolderNames.filter { n in !found.contains(n) }
+        if missing.isEmpty {
+            statusText = "โฟลเดอร์เกมถูกต้อง: พบครบ 4 โฟลเดอร์หลัก"
+        } else {
+            statusText = "โฟลเดอร์เกมถูกต้อง (ขาด: \(missing.joined(separator: ", ")))"
+        }
+    }
+
+    // MARK: - App folder method (Files app > On My iPhone > MOD Installer)
+
+    /// Finds the Game and Mod folders in the app's own Documents folder and selects them.
+    /// This works without the system folder picker and without any extra permission.
+    func scanAppFolders() {
+        guard !isWorking else { return }
+        errorMessage = nil
+        let gameDir = Self.findAppFolder(names: Self.appGameFolderNames, in: documentsURL)
+        let modDir = Self.findAppFolder(names: Self.appModFolderNames, in: documentsURL)
+
+        var gameMessage: String?
+        var modMessage: String?
+
+        if let g = gameDir {
+            if let detected = Self.detectResourceRoot(g) {
+                let rel = Self.relativePath(of: detected.root, from: documentsURL)
+                applyGame(name: g.lastPathComponent, rootRel: rel, display: rel, found: detected.found, bookmark: nil, inApp: true)
+            } else {
+                gameMessage = "โฟลเดอร์ '\(g.lastPathComponent)' ในโฟลเดอร์แอปไม่มีโฟลเดอร์เกม (Ages, AssetRefs, Databin, Prefab_Characters) ไฟล์ที่พบ: \(Self.topLevelPreview(g))"
+            }
+        } else {
+            gameMessage = "ไม่พบโฟลเดอร์ Game ในโฟลเดอร์แอป (Documents) วางโฟลเดอร์เกมไว้ในโฟลเดอร์ ROV MOD INSTALLER แล้วตั้งชื่อว่า Game"
+        }
+
+        if let m = modDir {
+            selectMod(url: m)
+            if !modReady, modMessage == nil {
+                modMessage = errorMessage
+                errorMessage = nil
+            }
+        } else {
+            modMessage = "ไม่พบโฟลเดอร์ Mod ในโฟลเดอร์แอป (Documents) วางโฟลเดอร์ MOD ไว้ในโฟลเดอร์ ROV MOD INSTALLER แล้วตั้งชื่อว่า Mod"
+        }
+
+        if modMessage != nil {
+            errorMessage = modMessage
+            statusText = gameMessage == nil ? "พบโฟลเดอร์เกมแล้ว แต่ยังไม่พบ MOD" : "ยังไม่พร้อมติดตั้ง"
+        } else if let gm = gameMessage {
+            errorMessage = gm
+            statusText = "พบ MOD แล้ว แต่ยังไม่พบโฟลเดอร์เกม"
+        } else if gameReady && modReady {
+            installSummary = nil
+            restoreSummary = nil
+            statusText = "พร้อมติดตั้ง: พบโฟลเดอร์เกมและ MOD ในโฟลเดอร์แอป"
+        }
+    }
+
+    nonisolated static func findAppFolder(names: [String], in root: URL) -> URL? {
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        let skipped: Set<String> = ["currentmod", "backups"]
+        for item in items {
+            let name = item.lastPathComponent
+            let lower = name.lowercased()
+            if skipped.contains(lower) { continue }
+            guard names.contains(where: { lower == $0 || lower.hasPrefix($0 + " ") || lower.hasPrefix($0 + "-") || lower.hasPrefix($0 + "_") }) else { continue }
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir { return item }
+        }
+        return nil
+    }
+
+    /// Names of the folders inside the app folder, for the UI hints.
+    @Published var appFolderListing = ""
+
+    func refreshAppFolderListing() {
+        let items = ((try? fm.contentsOfDirectory(atPath: documentsURL.path)) ?? [])
+            .filter { !$0.hasPrefix(".") && !$0.hasPrefix("_") }
+            .sorted()
+        appFolderListing = items.isEmpty ? "(ยังไม่มีอะไร)" : items.joined(separator: ", ")
     }
 
     // MARK: - Install
 
     func install() {
         guard !isWorking else { return }
-        guard let bookmark = defaults.data(forKey: gameBookmarkKey),
-              let relRoot = defaults.string(forKey: gameRootRelKey) else {
+        let inApp = defaults.bool(forKey: gameInAppKey)
+        let bookmark = defaults.data(forKey: gameBookmarkKey)
+        guard let relRoot = defaults.string(forKey: gameRootRelKey), inApp || bookmark != nil else {
             errorMessage = "ยังไม่ได้เลือกโฟลเดอร์เกม"
             return
         }
@@ -220,15 +326,24 @@ final class ModInstallerModel: ObservableObject {
 
         Task.detached(priority: .userInitiated) {
             var isStale = false
+            var scopedURL: URL?
+            defer { scopedURL?.stopAccessingSecurityScopedResource() }
             do {
-                let picked = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale)
-                let scoped = picked.startAccessingSecurityScopedResource()
-                defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
-
                 let fm = FileManager.default
                 let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 let modRoot = docs.appendingPathComponent("CurrentMod", isDirectory: true)
-                let gameRoot = relRoot.isEmpty ? picked : picked.appendingPathComponent(relRoot, isDirectory: true)
+                let gameRoot: URL
+                if inApp {
+                    // Game folder inside the app's own folder: direct access, no permission needed.
+                    gameRoot = docs.appendingPathComponent(relRoot, isDirectory: true)
+                } else {
+                    guard let bookmark = bookmark else {
+                        throw NSError(domain: "ModInstaller", code: 9, userInfo: [NSLocalizedDescriptionKey: "ไม่พบข้อมูลโฟลเดอร์เกม กรุณาเลือกโฟลเดอร์เกมใหม่"])
+                    }
+                    let picked = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale)
+                    if picked.startAccessingSecurityScopedResource() { scopedURL = picked }
+                    gameRoot = relRoot.isEmpty ? picked : picked.appendingPathComponent(relRoot, isDirectory: true)
+                }
 
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: gameRoot.path, isDirectory: &isDir), isDir.boolValue else {
@@ -374,7 +489,9 @@ final class ModInstallerModel: ObservableObject {
 
     func restoreLatest() {
         guard !isWorking else { return }
-        guard let bookmark = defaults.data(forKey: gameBookmarkKey) else {
+        let inApp = defaults.bool(forKey: gameInAppKey)
+        let bookmark = defaults.data(forKey: gameBookmarkKey)
+        guard inApp || bookmark != nil else {
             errorMessage = "ยังไม่ได้เลือกโฟลเดอร์เกม"
             return
         }
@@ -394,18 +511,29 @@ final class ModInstallerModel: ObservableObject {
 
         Task.detached(priority: .userInitiated) {
             var isStale = false
+            var scopedURL: URL?
+            defer { scopedURL?.stopAccessingSecurityScopedResource() }
             do {
-                let picked = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale)
-                let scoped = picked.startAccessingSecurityScopedResource()
-                defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
                 let fm = FileManager.default
+                let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
 
                 var relGameRoot = ""
                 if let data = try? Data(contentsOf: latest.appendingPathComponent("manifest.json")),
                    let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     relGameRoot = json["gameRoot"] as? String ?? ""
                 }
-                let gameRoot = relGameRoot.isEmpty ? picked : picked.appendingPathComponent(relGameRoot, isDirectory: true)
+                let gameRoot: URL
+                if inApp {
+                    let rel = relGameRoot.isEmpty ? (UserDefaults.standard.string(forKey: gameRootRelKey) ?? "") : relGameRoot
+                    gameRoot = docs.appendingPathComponent(rel, isDirectory: true)
+                } else {
+                    guard let bookmark = bookmark else {
+                        throw NSError(domain: "ModInstaller", code: 19, userInfo: [NSLocalizedDescriptionKey: "ไม่พบข้อมูลโฟลเดอร์เกม กรุณาเลือกโฟลเดอร์เกมใหม่"])
+                    }
+                    let picked = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale)
+                    if picked.startAccessingSecurityScopedResource() { scopedURL = picked }
+                    gameRoot = relGameRoot.isEmpty ? picked : picked.appendingPathComponent(relGameRoot, isDirectory: true)
+                }
                 guard fm.fileExists(atPath: gameRoot.path) else {
                     throw NSError(domain: "ModInstaller", code: 20, userInfo: [NSLocalizedDescriptionKey: "ไม่พบโฟลเดอร์เกมสำหรับคืนค่า"])
                 }

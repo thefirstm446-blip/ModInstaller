@@ -4,6 +4,7 @@ struct ContentView: View {
     @StateObject private var model = ModInstallerModel()
     @State private var pendingPicker: PickerTarget?
     @AppStorage("didShowPickerHint") private var didShowPickerHint = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private enum PickerTarget: String, Identifiable {
         case game, mod
@@ -30,6 +31,7 @@ struct ContentView: View {
                 VStack(spacing: 16) {
                     header
                     howToCard
+                    appFolderCard
                     gameCard
                     modCard
                     statsCard
@@ -45,6 +47,9 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { model.refreshAppFolderListing() }
+        }
         .alert(item: $pendingPicker) { target in
             Alert(
                 title: Text("วิธีเลือกโฟลเดอร์"),
@@ -84,12 +89,47 @@ struct ContentView: View {
             Label("วิธีใช้งาน", systemImage: "info.circle.fill")
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(cyan)
-            Text("1. กด SELECT GAME FOLDER แล้วเลือกโฟลเดอร์เกม\n2. กด SELECT MOD FOLDER แล้วเลือกโฟลเดอร์ MOD\n3. กด INSTALL MOD\nในหน้าต่างเลือกโฟลเดอร์: แตะโฟลเดอร์เพื่อเข้าไปข้างใน พอถึงโฟลเดอร์ที่ต้องการแล้ว แตะปุ่ม เปิด (Open) มุมขวาล่าง")
+            Text("วิธีที่ 1 (แนะนำ ถ้าปุ่ม เปิด ไม่ทำงาน)\nใช้แอป Files เปิดโฟลเดอร์ MOD Installer แล้ววางโฟลเดอร์ชื่อ Game (โฟลเดอร์เกม) และ Mod (โฟลเดอร์ MOD) ไว้ข้างใน กลับมาแล้วกด USE APP FOLDER\n\nวิธีที่ 2\n1. กด SELECT GAME FOLDER แล้วเลือกโฟลเดอร์เกม\n2. กด SELECT MOD FOLDER แล้วเลือกโฟลเดอร์ MOD\n3. กด INSTALL MOD\nในหน้าต่างเลือกโฟลเดอร์: แตะโฟลเดอร์เพื่อเข้าไปข้างใน พอถึงโฟลเดอร์ที่ต้องการแล้ว แตะปุ่ม เปิด (Open) มุมขวาล่าง")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+    }
+
+    private var appFolderCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("USE APP FOLDER", systemImage: "folder.badge.gearshape")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(cyan)
+            Text("วิธีนี้ไม่ใช้หน้าต่างเลือกโฟลเดอร์ จึงไม่ติดปัญหาปุ่ม เปิด ไม่ทำงาน")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.8))
+            Text("1. เปิดแอป Files (ไฟล์) → แชร์อยู่ (Browse) → On My iPhone → MOD Installer\n2. คัดลอกโฟลเดอร์เกมมาวาง แล้วตั้งชื่อว่า Game\n3. คัดลอกโฟลเดอร์ MOD มาวาง แล้วตั้งชื่อว่า Mod\n4. กลับมาแอปนี้ แล้วกด USE APP FOLDER")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+            Text("ในโฟลเดอร์แอปตอนนี้: \(model.appFolderListing)")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.white.opacity(0.6))
+                .lineLimit(3)
+            Button {
+                model.scanAppFolders()
+                model.refreshAppFolderListing()
+            } label: {
+                Label("USE APP FOLDER", systemImage: "arrow.clockwise")
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green.opacity(0.75))
+            .foregroundStyle(.black)
+            .disabled(model.isWorking)
+        }
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground)
     }
