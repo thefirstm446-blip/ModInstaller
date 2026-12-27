@@ -36,6 +36,16 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Fake-sign app (ad-hoc)
+        run: |
+          brew install ldid || true
+          APP=build/Build/Products/Release-iphoneos/ModInstaller.app
+          codesign --force --sign - --timestamp=none "$APP"
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S "$APP/ModInstaller"
+          fi
+          codesign -dv "$APP" 2>&1 || true
+
       - name: Package IPA
         run: |
           rm -rf Payload ModInstaller.ipa
