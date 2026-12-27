@@ -5,28 +5,37 @@ struct ContentView: View {
     @State private var showModPicker = false
     @State private var showGamePicker = false
 
+    private let cyan = Color(red: 0.0, green: 0.9, blue: 1.0)
+    private let purple = Color(red: 0.62, green: 0.38, blue: 1.0)
+
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [Color(red: 0.05, green: 0.06, blue: 0.13), Color(red: 0.10, green: 0.09, blue: 0.24)],
+                colors: [
+                    Color(red: 0.02, green: 0.02, blue: 0.06),
+                    Color(red: 0.05, green: 0.06, blue: 0.18),
+                    Color(red: 0.12, green: 0.05, blue: 0.22)
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
             .ignoresSafeArea()
 
             ScrollView {
-                VStack(spacing: 18) {
+                VStack(spacing: 16) {
                     header
-                    modCard
                     gameCard
-                    installButton
+                    modCard
+                    statsCard
                     progressCard
+                    installButton
                     if let s = model.installSummary { resultCard(s) }
                     if let r = model.restoreSummary { restoreCard(r) }
                     if let e = model.errorMessage { errorCard(e) }
                     restoreButton
                 }
-                .padding(20)
+                .padding(18)
+                .padding(.bottom, 24)
             }
         }
         .preferredColorScheme(.dark)
@@ -40,54 +49,72 @@ struct ContentView: View {
 
     private var cardBackground: some View {
         RoundedRectangle(cornerRadius: 18)
-            .fill(Color.white.opacity(0.07))
+            .fill(Color.white.opacity(0.06))
             .overlay(
                 RoundedRectangle(cornerRadius: 18)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                    .stroke(
+                        LinearGradient(colors: [cyan.opacity(0.35), purple.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1
+                    )
             )
     }
 
     private var header: some View {
         VStack(spacing: 6) {
-            Image(systemName: "wrench.and.screwdriver.fill")
-                .font(.system(size: 40, weight: .bold))
-                .foregroundStyle(LinearGradient(colors: [.cyan, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
-            Text("MOD Installer")
-                .font(.system(size: 34, weight: .heavy, design: .rounded))
-                .foregroundStyle(LinearGradient(colors: [.cyan, .purple], startPoint: .leading, endPoint: .trailing))
-            Text("ติดตั้ง MOD Skin ให้เกม RoV บน iPhone")
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(colors: [cyan.opacity(0.25), purple.opacity(0.25)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 76, height: 76)
+                Image(systemName: "gamecontroller.fill")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(LinearGradient(colors: [cyan, purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            Text("ROV MOD INSTALLER")
+                .font(.system(size: 28, weight: .heavy, design: .rounded))
+                .foregroundStyle(LinearGradient(colors: [cyan, purple], startPoint: .leading, endPoint: .trailing))
+            Text("ติดตั้ง MOD Skin ลงเกมแบบอัตโนมัติ")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.6))
         }
-        .padding(.top, 12)
-        .padding(.bottom, 4)
+        .padding(.top, 10)
     }
 
-    private var modCard: some View {
+    private var gameCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("โฟลเดอร์ MOD", systemImage: "shippingbox.fill")
-                .font(.headline)
-                .foregroundStyle(.white)
-            Text(model.modName.isEmpty ? "ยังไม่ได้เลือก" : model.modName)
+            HStack {
+                Label("GAME FOLDER STATUS", systemImage: "folder.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(cyan)
+                Spacer()
+                statusBadge(ok: model.gameReady, okText: "พร้อม", badText: "ยังไม่เลือก")
+            }
+            Text(model.gameName.isEmpty ? "ยังไม่ได้เลือกโฟลเดอร์เกม" : model.gameName)
                 .font(.title3.weight(.semibold))
-                .foregroundStyle(model.modName.isEmpty ? .white.opacity(0.5) : .white)
+                .foregroundStyle(model.gameName.isEmpty ? .white.opacity(0.45) : .white)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if model.fileCount > 0 || model.folderCount > 0 {
-                Text("พบ \(model.fileCount) ไฟล์ และ \(model.folderCount) โฟลเดอร์")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
+            if !model.gameRootDisplay.isEmpty {
+                Text("ตำแหน่งข้อมูลเกม: \(model.gameRootDisplay)")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(2)
+            }
+            if !model.gameFolders.isEmpty {
+                Text("DETECTED FOLDERS")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                folderChips(names: model.gameFolders)
             }
             Button {
-                showModPicker = true
+                showGamePicker = true
             } label: {
-                Label("Select MOD Folder", systemImage: "folder.badge.plus")
-                    .font(.headline)
+                Label("SELECT GAME FOLDER", systemImage: "folder")
+                    .font(.subheadline.weight(.bold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
             }
             .buttonStyle(.borderedProminent)
-            .tint(.cyan.opacity(0.85))
+            .tint(purple.opacity(0.9))
             .disabled(model.isWorking)
         }
         .padding(16)
@@ -95,30 +122,112 @@ struct ContentView: View {
         .background(cardBackground)
     }
 
-    private var gameCard: some View {
+    private var modCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("โฟลเดอร์เกม", systemImage: "gamecontroller.fill")
-                .font(.headline)
-                .foregroundStyle(.white)
-            Text(model.gameName.isEmpty ? "ยังไม่ได้เลือก" : model.gameName)
+            HStack {
+                Label("MOD FOLDER STATUS", systemImage: "shippingbox.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(cyan)
+                Spacer()
+                statusBadge(ok: model.modReady, okText: "พร้อม", badText: "ยังไม่เลือก")
+            }
+            Text(model.modName.isEmpty ? "ยังไม่ได้เลือกโฟลเดอร์ MOD" : model.modName)
                 .font(.title3.weight(.semibold))
-                .foregroundStyle(model.gameName.isEmpty ? .white.opacity(0.5) : .white)
+                .foregroundStyle(model.modName.isEmpty ? .white.opacity(0.45) : .white)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Text("เลือกโฟลเดอร์เกม RoV ที่เห็นใน Files (On My iPhone)")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.55))
+            if !model.modFolders.isEmpty {
+                Text("DETECTED FOLDERS")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                VStack(spacing: 6) {
+                    ForEach(model.modFolders) { stat in
+                        HStack {
+                            Image(systemName: requiredFolderNames.contains(stat.name) ? "checkmark.circle.fill" : "circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(requiredFolderNames.contains(stat.name) ? .green : cyan.opacity(0.7))
+                            Text(stat.name)
+                                .font(.footnote.monospaced().weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                            Spacer()
+                            Text("\(stat.files) ไฟล์")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
+                    }
+                }
+            }
+            if !model.modMissingFolders.isEmpty && model.modReady {
+                Text("ไม่พบโฟลเดอร์: \(model.modMissingFolders.joined(separator: ", ")) (ไฟล์ JPG นอกโฟลเดอร์ MOD จะไม่ถูกนำมาใช้)")
+                    .font(.caption2)
+                    .foregroundStyle(.orange.opacity(0.9))
+            }
             Button {
-                showGamePicker = true
+                showModPicker = true
             } label: {
-                Label("Select Game Folder", systemImage: "folder")
-                    .font(.headline)
+                Label("SELECT MOD FOLDER", systemImage: "folder.badge.plus")
+                    .font(.subheadline.weight(.bold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
             }
             .buttonStyle(.borderedProminent)
-            .tint(.indigo)
+            .tint(cyan.opacity(0.75))
+            .foregroundStyle(.black)
             .disabled(model.isWorking)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+    }
+
+    private var statsCard: some View {
+        HStack(spacing: 12) {
+            statTile(title: "TOTAL FILES", value: "\(model.modTotalFiles)", color: cyan)
+            statTile(title: "FILES REPLACED", value: "\(model.replacedCount)/\(model.totalToReplace == 0 ? model.modTotalFiles : model.totalToReplace)", color: purple)
+        }
+    }
+
+    private func statTile(title: String, value: String, color: Color) -> some View {
+        VStack(spacing: 6) {
+            Text(title)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white.opacity(0.55))
+            Text(value)
+                .font(.system(size: 26, weight: .heavy, design: .rounded))
+                .foregroundStyle(color)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity)
+        .background(cardBackground)
+    }
+
+    private var progressCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("INSTALL PROGRESS")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                Spacer()
+                Text("\(Int((model.progress * 100).rounded()))%")
+                    .font(.headline.monospacedDigit().weight(.bold))
+                    .foregroundStyle(cyan)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.white.opacity(0.08))
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(LinearGradient(colors: [cyan, purple], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(0, min(geo.size.width, geo.size.width * model.progress)))
+                }
+            }
+            .frame(height: 14)
+            Text(model.statusText)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.75))
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -129,65 +238,46 @@ struct ContentView: View {
         Button {
             model.install()
         } label: {
-            HStack {
-                Image(systemName: "arrow.down.to.line.alt")
-                Text("Install MOD")
-                    .font(.headline)
+            HStack(spacing: 8) {
+                if model.isWorking {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: "arrow.down.to.line.alt")
+                }
+                Text(model.isWorking ? "INSTALLING..." : "INSTALL MOD")
+                    .font(.headline.weight(.heavy))
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
         }
         .buttonStyle(.borderedProminent)
-        .tint(.purple)
+        .tint(purple)
         .disabled(!model.canInstall)
-        .opacity(model.canInstall ? 1 : 0.5)
-    }
-
-    private var progressCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ProgressView(value: model.progress)
-                .tint(.cyan)
-            HStack {
-                Text(model.statusText)
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.75))
-                Spacer()
-                Text("\(Int((model.progress * 100).rounded()))%")
-                    .font(.footnote.monospacedDigit().weight(.bold))
-                    .foregroundStyle(.cyan)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
+        .opacity(model.canInstall ? 1 : 0.45)
     }
 
     private func resultCard(_ s: InstallSummary) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(
-                s.failed == 0 ? "ติดตั้งสำเร็จ" : "ติดตั้งเสร็จ (มีข้อผิดพลาด)",
-                systemImage: s.failed == 0 ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
-            )
-            .font(.headline)
-            .foregroundStyle(s.failed == 0 ? .green : .orange)
-            row("ไฟล์ทั้งหมด", "\(s.total)")
+            Label("ติดตั้งสำเร็จ", systemImage: "checkmark.seal.fill")
+                .font(.headline)
+                .foregroundStyle(.green)
+            row("ไฟล์ใน MOD ทั้งหมด", "\(s.total)")
             row("แทนที่ไฟล์เดิม", "\(s.replaced)")
-            row("เพิ่มไฟล์ใหม่", "\(s.added)")
-            row("ล้มเหลว", "\(s.failed)")
+            row("ตรวจสอบความถูกต้อง", "\(s.verified)/\(s.replaced)")
             if !s.unmatched.isEmpty {
-                Text("ไฟล์ที่ไม่มีในเกม:")
+                Text("ไม่พบไฟล์ปลายทาง \(s.unmatched.count) ไฟล์ (ไม่ได้เขียนทับ):")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(.orange)
                     .padding(.top, 4)
-                ForEach(Array(s.unmatched.prefix(15)), id: \.self) { name in
+                ForEach(Array(s.unmatched.prefix(20)), id: \.self) { name in
                     Text(name)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.orange.opacity(0.9))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                if s.unmatched.count > 15 {
-                    Text("... และอีก \(s.unmatched.count - 15) ไฟล์")
+                if s.unmatched.count > 20 {
+                    Text("... และอีก \(s.unmatched.count - 20) ไฟล์")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.6))
                 }
@@ -224,14 +314,48 @@ struct ContentView: View {
                 .foregroundStyle(.red)
             Text(message)
                 .font(.footnote)
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 14)
                 .fill(Color.red.opacity(0.15))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.red.opacity(0.4), lineWidth: 1))
         )
+    }
+
+    private func statusBadge(ok: Bool, okText: String, badText: String) -> some View {
+        Text(ok ? okText : badText)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(ok ? .green : .white.opacity(0.6))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                Capsule().fill(ok ? Color.green.opacity(0.15) : Color.white.opacity(0.08))
+            )
+    }
+
+    private func folderChips(names: [String]) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+            ForEach(names, id: \.self) { name in
+                HStack(spacing: 6) {
+                    Image(systemName: "folder.fill")
+                        .font(.caption2)
+                        .foregroundStyle(cyan)
+                    Text(name)
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.06)))
+            }
+        }
     }
 
     private func row(_ title: String, _ value: String) -> some View {
@@ -241,28 +365,27 @@ struct ContentView: View {
                 .foregroundStyle(.white.opacity(0.75))
             Spacer()
             Text(value)
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.monospacedDigit().weight(.semibold))
                 .foregroundStyle(.white)
         }
     }
 
     private var restoreButton: some View {
         VStack(spacing: 6) {
-            Button(role: .destructive) {
+            Button {
                 model.restoreLatest()
             } label: {
-                Label("Restore Original Files", systemImage: "arrow.uturn.backward.circle")
-                    .font(.subheadline.weight(.semibold))
+                Label("RESTORE BACKUP", systemImage: "arrow.uturn.backward.circle")
+                    .font(.subheadline.weight(.bold))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 13)
             }
             .buttonStyle(.bordered)
+            .tint(.orange)
             .disabled(model.isWorking || model.backupCount == 0)
-            if model.backupCount > 0 {
-                Text("มีไฟล์สำรอง \(model.backupCount) ชุด")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.55))
-            }
+            Text(model.backupCount > 0 ? "มีไฟล์สำรอง \(model.backupCount) ชุด" : "ยังไม่มีไฟล์สำรอง (จะสร้างเมื่อติดตั้ง MOD)")
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.55))
         }
     }
 }
