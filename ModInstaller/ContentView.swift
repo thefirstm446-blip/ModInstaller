@@ -29,7 +29,6 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     header
-                    if let warning = AppIdentity.signingWarningText { warningCard(warning) }
                     howToCard
                     gameCard
                     modCard
@@ -93,24 +92,6 @@ struct ContentView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground)
-    }
-
-    private func warningCard(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.9))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Color.orange.opacity(0.15))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.orange.opacity(0.4), lineWidth: 1))
-        )
     }
 
     private var cardBackground: some View {
