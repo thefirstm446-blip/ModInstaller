@@ -2,26 +2,27 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Shows the system folder picker directly from UIKit (not inside a SwiftUI sheet).
-/// On iOS 16+ the picker has no "Select" button: the user goes into the target folder
-/// and taps "Open" at the bottom right.
+/// Shows the system document picker for folders only (UTType.folder).
+/// The user opens the wanted folder and taps "Open". The folder URL comes back
+/// through documentPicker(_:didPickDocumentsAt:).
 @MainActor
 enum FolderPicker {
     private static var active: FolderPickerCoordinator?
 
     static func present(
         onPick: @escaping @MainActor (URL) -> Void,
+        onCancel: @escaping @MainActor () -> Void,
         onFail: @escaping @MainActor (String) -> Void
     ) {
         guard let host = topViewController() else {
-            onFail("ไม่สามารถเปิดหน้าต่างเลือกโฟลเดอร์ได้ในตอนนี้ ลองใหม่อีกครั้ง")
+            onFail("ไม่สามารถเปิดหน้าต่างเลือกโฟลเดอร์ได้ ลองใหม่อีกครั้ง")
             return
         }
-        // A picker is already on screen: ignore the extra tap.
         if host is UIDocumentPickerViewController { return }
-        let coordinator = FolderPickerCoordinator(onPick: onPick, onFail: onFail)
+        if active != nil { return }
+        let coordinator = FolderPickerCoordinator(onPick: onPick, onCancel: onCancel, onFail: onFail)
         active = coordinator
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder], asCopy: false)
         picker.delegate = coordinator
         picker.allowsMultipleSelection = false
         coordinator.picker = picker
@@ -38,7 +39,7 @@ enum FolderPicker {
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
             ?? scene?.windows.first?.rootViewController
-        while let presented = top?.presentedViewController {
+        while let presented = top?.presentedViewController, !(presented is UIDocumentPickerViewController) {
             top = presented
         }
         return top
@@ -48,34 +49,33 @@ enum FolderPicker {
 @MainActor
 final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     private let onPick: @MainActor (URL) -> Void
+    private let onCancel: @MainActor () -> Void
     private let onFail: @MainActor (String) -> Void
     private var handled = false
     weak var picker: UIDocumentPickerViewController?
 
     init(
         onPick: @escaping @MainActor (URL) -> Void,
+        onCancel: @escaping @MainActor () -> Void,
         onFail: @escaping @MainActor (String) -> Void
     ) {
         self.onPick = onPick
+        self.onCancel = onCancel
         self.onFail = onFail
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard !handled else { return }
         handled = true
-        if let url = urls.first {
-            controller.dismiss(animated: true) {
-                Task { @MainActor in
-                    FolderPicker.finish()
-                    self.onPick(url)
-                }
-            }
-        } else {
-            controller.dismiss(animated: true) {
-                Task { @MainActor in
-                    FolderPicker.finish()
-                    self.onFail("iOS ไม่ได้ส่งโฟลเดอร์ที่เลือกกลับมา (รายการว่าง) แอปอาจถูกเซ็นด้วย App ID ที่ไม่ตรงกับ bundle id ถ้าใช้ไม่ได้ ให้ใช้วิธี USE APP FOLDER แทน")
-                }
+        let url = urls.first
+        FolderPicker.finish()
+        // Wait for the picker to finish closing before the app reads the folder or shows a message.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if let url {
+                self.onPick(url)
+            } else {
+                self.onFail("หน้าต่างเลือกโฟลเดอร์ไม่ได้ส่งโฟลเดอร์กลับมา ลองใหม่อีกครั้ง")
             }
         }
     }
@@ -84,12 +84,16 @@ final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdapt
         guard !handled else { return }
         handled = true
         FolderPicker.finish()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            self.onCancel()
+        }
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         guard !handled else { return }
         handled = true
         FolderPicker.finish()
-        onFail("หน้าต่างเลือกโฟลเดอร์ปิดก่อนได้รับโฟลเดอร์ ถ้าแตะปุ่ม เปิด แล้วไม่มีอะไรเกิดขึ้น ให้ใช้วิธี USE APP FOLDER แทน")
+        onCancel()
     }
 }

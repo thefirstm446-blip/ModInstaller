@@ -2,17 +2,21 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var model = ModInstallerModel()
-    @State private var pendingPicker: PickerTarget?
-    @AppStorage("didShowPickerHint") private var didShowPickerHint = false
     @Environment(\.scenePhase) private var scenePhase
 
-    private enum PickerTarget: String, Identifiable {
+    private enum PickerTarget {
         case game, mod
-        var id: String { rawValue }
     }
 
     private let cyan = Color(red: 0.0, green: 0.9, blue: 1.0)
     private let purple = Color(red: 0.62, green: 0.38, blue: 1.0)
+
+    private var alertShown: Binding<Bool> {
+        Binding(
+            get: { model.errorMessage != nil },
+            set: { shown in if !shown { model.errorMessage = nil } }
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -30,9 +34,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     header
-                    howToCard
                     signingCard
-                    appFolderCard
                     gameCard
                     modCard
                     statsCard
@@ -40,8 +42,8 @@ struct ContentView: View {
                     installButton
                     if let s = model.installSummary { resultCard(s) }
                     if let r = model.restoreSummary { restoreCard(r) }
-                    if let e = model.errorMessage { errorCard(e) }
                     restoreButton
+                    appFolderCard
                 }
                 .padding(18)
                 .padding(.bottom, 24)
@@ -51,26 +53,10 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active { model.refreshAppFolderListing() }
         }
-        .alert(item: $pendingPicker) { target in
-            Alert(
-                title: Text("วิธีเลือกโฟลเดอร์"),
-                message: Text("1. แตะชื่อโฟลเดอร์เพื่อเข้าไปข้างใน\n2. ถึงโฟลเดอร์ที่ต้องการแล้ว แตะปุ่ม \"เปิด\" (Open) มุมขวาล่าง\n\nการแตะที่โฟลเดอร์คือการเข้าไปข้างใน ไม่ได้เลือกโฟลเดอร์"),
-                primaryButton: .default(Text("เข้าใจแล้ว เปิดหน้าต่างเลือก")) {
-                    didShowPickerHint = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        presentPicker(target)
-                    }
-                },
-                secondaryButton: .cancel(Text("ยกเลิก"))
-            )
-        }
-    }
-
-    private func requestPicker(_ target: PickerTarget) {
-        if didShowPickerHint {
-            presentPicker(target)
-        } else {
-            pendingPicker = target
+        .alert("แจ้งเตือน", isPresented: alertShown) {
+            Button("ตกลง", role: .cancel) { model.errorMessage = nil }
+        } message: {
+            Text(model.errorMessage ?? "")
         }
     }
 
@@ -80,56 +66,29 @@ struct ContentView: View {
             case .game: model.selectGame(url: url)
             case .mod: model.selectMod(url: url)
             }
+        } onCancel: {
+            model.errorMessage = "ยกเลิกการเลือกโฟลเดอร์"
         } onFail: { message in
             model.errorMessage = message
         }
-    }
-
-    private var howToCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("วิธีใช้งาน", systemImage: "info.circle.fill")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(cyan)
-            Text("วิธีที่ 1 (แนะนำ ถ้าปุ่ม เปิด ไม่ทำงาน)\nใช้แอป Files เปิดโฟลเดอร์ MOD Installer แล้ววางโฟลเดอร์ชื่อ Game (โฟลเดอร์เกม) และ Mod (โฟลเดอร์ MOD) ไว้ข้างใน กลับมาแล้วกด USE APP FOLDER\n\nวิธีที่ 2\n1. กด SELECT GAME FOLDER แล้วเลือกโฟลเดอร์เกม\n2. กด SELECT MOD FOLDER แล้วเลือกโฟลเดอร์ MOD\n3. กด INSTALL MOD\nในหน้าต่างเลือกโฟลเดอร์: แตะโฟลเดอร์เพื่อเข้าไปข้างใน พอถึงโฟลเดอร์ที่ต้องการแล้ว แตะปุ่ม เปิด (Open) มุมขวาล่าง")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.8))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
     }
 
     @ViewBuilder
     private var signingCard: some View {
         let info = SigningInfo.current
         if info.pickerBlocked {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("หน้าต่างเลือกโฟลเดอร์จะไม่ทำงาน", systemImage: "exclamationmark.triangle.fill")
+            VStack(alignment: .leading, spacing: 6) {
+                Label("หน้าต่างเลือกโฟลเดอร์ใช้ไม่ได้", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.orange)
                 if info.bundleMismatch, let part = info.appIDBundlePart {
-                    Text("bundle id ของแอป (\(info.bundleID)) ไม่ตรงกับ App ID ของใบรับรอง (\(part))")
+                    Text("bundle id (\(info.bundleID)) ไม่ตรงกับ App ID (\(part)) ใน ESign: แก้ Bundle ID เป็น \(part) แล้วเซ็นใหม่")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.85))
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("วิธีแก้: ใน ESign หน้าเซ็น IPA แตะ App info → แก้ Bundle ID เป็น \(part) → เซ็นและติดตั้งใหม่")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("(หรือใช้ใบรับรองที่มี App ID เป็น * ซึ่งใช้ bundle id อะไรก็ได้)")
+                    Text("หรือใช้ปุ่ม USE APP FOLDER ด้านล่าง")
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.6))
-                }
-                if !info.hasFileAccess {
-                    Text("ใบรับรองไม่มีสิทธิ์เข้าถึงไฟล์ที่เลือก (com.apple.security.files.user-selected.read-write) หน้าต่างเลือกโฟลเดอร์จะส่งโฟลเดอร์กลับมาไม่ได้")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("ต้องใช้ใบรับรองที่มีสิทธิ์นี้ หรือใช้วิธี USE APP FOLDER ด้านล่าง")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(14)
@@ -140,53 +99,6 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.orange.opacity(0.45), lineWidth: 1))
             )
         }
-    }
-
-    private var appFolderCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("USE APP FOLDER", systemImage: "folder.badge.gearshape")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(cyan)
-            Text("วิธีนี้ไม่ใช้หน้าต่างเลือกโฟลเดอร์ จึงไม่ติดปัญหาปุ่ม เปิด ไม่ทำงาน")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.8))
-            Text("1. เปิดแอป Files (ไฟล์) → แชร์อยู่ (Browse) → On My iPhone → MOD Installer\n2. คัดลอกโฟลเดอร์เกมมาวาง แล้วตั้งชื่อว่า Game\n3. คัดลอกโฟลเดอร์ MOD มาวาง แล้วตั้งชื่อว่า Mod\n4. กลับมาแอปนี้ แล้วกด USE APP FOLDER")
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.8))
-                .fixedSize(horizontal: false, vertical: true)
-            Text("ในโฟลเดอร์แอปตอนนี้: \(model.appFolderListing)")
-                .font(.caption2.monospaced())
-                .foregroundStyle(.white.opacity(0.6))
-                .lineLimit(3)
-            Button {
-                model.scanAppFolders()
-                model.refreshAppFolderListing()
-            } label: {
-                Label("USE APP FOLDER", systemImage: "arrow.clockwise")
-                    .font(.subheadline.weight(.bold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.green.opacity(0.75))
-            .foregroundStyle(.black)
-            .disabled(model.isWorking)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBackground)
-    }
-
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 18)
-            .fill(Color.white.opacity(0.06))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18)
-                    .stroke(
-                        LinearGradient(colors: [cyan.opacity(0.35), purple.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 1
-                    )
-            )
     }
 
     private var header: some View {
@@ -223,11 +135,13 @@ struct ContentView: View {
                 .foregroundStyle(model.gameName.isEmpty ? .white.opacity(0.45) : .white)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if !model.gameRootDisplay.isEmpty {
-                Text("ตำแหน่งข้อมูลเกม: \(model.gameRootDisplay)")
+            if !model.gamePath.isEmpty {
+                Text(model.gamePath)
                     .font(.caption2.monospaced())
                     .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(2)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
             }
             if !model.gameFolders.isEmpty {
                 Text("DETECTED FOLDERS")
@@ -236,7 +150,7 @@ struct ContentView: View {
                 folderChips(names: model.gameFolders)
             }
             Button {
-                requestPicker(.game)
+                presentPicker(.game)
             } label: {
                 Label("SELECT GAME FOLDER", systemImage: "folder")
                     .font(.subheadline.weight(.bold))
@@ -246,9 +160,6 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .tint(purple.opacity(0.9))
             .disabled(model.isWorking)
-            Text("ในหน้าต่างเลือก: เข้าไปในโฟลเดอร์เกม แล้วแตะ เปิด (Open) มุมขวาล่าง")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.6))
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -269,6 +180,14 @@ struct ContentView: View {
                 .foregroundStyle(model.modName.isEmpty ? .white.opacity(0.45) : .white)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if !model.modPath.isEmpty {
+                Text(model.modPath)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
             if !model.modFolders.isEmpty {
                 Text("DETECTED FOLDERS")
                     .font(.caption2.weight(.bold))
@@ -291,12 +210,12 @@ struct ContentView: View {
                 }
             }
             if !model.modMissingFolders.isEmpty && model.modReady {
-                Text("ไม่พบโฟลเดอร์: \(model.modMissingFolders.joined(separator: ", ")) (ไฟล์ JPG นอกโฟลเดอร์ MOD จะไม่ถูกนำมาใช้)")
+                Text("ขาด: \(model.modMissingFolders.joined(separator: ", "))")
                     .font(.caption2)
                     .foregroundStyle(.orange.opacity(0.9))
             }
             Button {
-                requestPicker(.mod)
+                presentPicker(.mod)
             } label: {
                 Label("SELECT MOD FOLDER", systemImage: "folder.badge.plus")
                     .font(.subheadline.weight(.bold))
@@ -307,9 +226,6 @@ struct ContentView: View {
             .tint(cyan.opacity(0.75))
             .foregroundStyle(.black)
             .disabled(model.isWorking)
-            Text("ในหน้าต่างเลือก: เข้าไปในโฟลเดอร์ MOD แล้วแตะ เปิด (Open) มุมขวาล่าง")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.6))
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -444,24 +360,6 @@ struct ContentView: View {
         .background(cardBackground)
     }
 
-    private func errorCard(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "xmark.octagon.fill")
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(.white.opacity(0.9))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Color.red.opacity(0.15))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.red.opacity(0.4), lineWidth: 1))
-        )
-    }
-
     private func statusBadge(ok: Bool, okText: String, badText: String) -> some View {
         Text(ok ? okText : badText)
             .font(.caption2.weight(.bold))
@@ -519,9 +417,41 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .tint(.orange)
             .disabled(model.isWorking || model.backupCount == 0)
-            Text(model.backupCount > 0 ? "มีไฟล์สำรอง \(model.backupCount) ชุด" : "ยังไม่มีไฟล์สำรอง (จะสร้างเมื่อติดตั้ง MOD)")
+            Text(model.backupCount > 0 ? "มีไฟล์สำรอง \(model.backupCount) ชุด" : "ยังไม่มีไฟล์สำรอง")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.55))
         }
+    }
+
+    private var appFolderCard: some View {
+        VStack(spacing: 6) {
+            Button {
+                model.scanAppFolders()
+            } label: {
+                Label("USE APP FOLDER (สำรอง)", systemImage: "folder.badge.gearshape")
+                    .font(.footnote.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.bordered)
+            .tint(cyan)
+            .disabled(model.isWorking)
+            Text("ในโฟลเดอร์แอป: \(model.appFolderListing)")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.5))
+                .lineLimit(2)
+        }
+    }
+
+    private var cardBackground: some View {
+        RoundedRectangle(cornerRadius: 18)
+            .fill(Color.white.opacity(0.06))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18)
+                    .stroke(
+                        LinearGradient(colors: [cyan.opacity(0.35), purple.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1
+                    )
+            )
     }
 }

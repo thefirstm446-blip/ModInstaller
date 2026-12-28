@@ -21,7 +21,7 @@ enum SigningInfo {
 
         var pickerBlocked: Bool {
             guard hasProfile else { return false }
-            return bundleMismatch || !hasFileAccess
+            return bundleMismatch
         }
     }
 
