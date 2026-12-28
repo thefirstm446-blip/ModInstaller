@@ -284,7 +284,7 @@ struct ContentView: View {
             Button {
                 presentPicker(.mod)
             } label: {
-                Label("SELECT MOD ZIP", systemImage: "doc.zipper")
+                Label("IMPORT MOD ZIP", systemImage: "doc.zipper")
                     .font(.subheadline.weight(.bold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)

@@ -650,6 +650,7 @@ final class ModInstallerModel: ObservableObject {
         gamePath = ""
         gameRootDisplay = ""
         statusText = status
+        refreshPlan()
     }
 
     /// Uses the folder the user confirmed when the picked location holds more
