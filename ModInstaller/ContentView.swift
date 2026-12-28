@@ -143,7 +143,11 @@ struct ContentView: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(cyan)
                 Spacer()
-                statusBadge(ok: model.gameReady, okText: "FOLDER SELECTED", badText: "ยังไม่เลือก")
+                statusBadge(
+                    ok: model.gameReady,
+                    okText: model.gameLinked ? "GAME FOLDER LINKED" : "FOLDER SELECTED",
+                    badText: model.gameLinkRestoring ? "กำลังตรวจสอบ..." : "ยังไม่เลือก"
+                )
             }
             Text(model.gameName.isEmpty ? "ยังไม่ได้เลือกโฟลเดอร์เกม" : model.gameName)
                 .font(.title3.weight(.semibold))

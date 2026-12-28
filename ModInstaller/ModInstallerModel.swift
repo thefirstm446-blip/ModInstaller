@@ -47,6 +47,10 @@ final class ModInstallerModel: ObservableObject {
     @Published var gamePath = ""
     @Published var gameRootDisplay = ""
     @Published var gameFolders: [String] = []
+    /// True when the game folder is linked through a saved security-scoped bookmark
+    /// whose read and write access was checked on this launch.
+    @Published var gameLinked = false
+    @Published var gameLinkRestoring = false
     @Published var progress: Double = 0
     @Published var replacedCount = 0
     @Published var totalToReplace = 0
@@ -88,7 +92,7 @@ final class ModInstallerModel: ObservableObject {
 
     var canInstall: Bool {
         guard modReady && gameReady && !isWorking else { return false }
-        return gameInAppFolder || defaults.data(forKey: gameBookmarkKey) != nil
+        return gameInAppFolder || (gameLinked && defaults.data(forKey: gameBookmarkKey) != nil)
     }
 
     init() {
@@ -104,7 +108,16 @@ final class ModInstallerModel: ObservableObject {
             var isDir: ObjCBool = false
             appFolderExists = fm.fileExists(atPath: appPath, isDirectory: &isDir) && isDir.boolValue
         }
-        if (defaults.data(forKey: gameBookmarkKey) != nil || (inApp && appFolderExists)) && !gameRootDisplay.isEmpty {
+        let hasBookmark = defaults.data(forKey: gameBookmarkKey) != nil
+        if !inApp && hasBookmark && !gameRootDisplay.isEmpty {
+            // Saved security-scoped bookmark found. Check that it still works
+            // before the app reports the folder as linked.
+            gameReady = false
+            gameLinked = false
+            gameLinkRestoring = true
+            statusText = "กำลังตรวจสอบสิทธิ์โฟลเดอร์เกมที่บันทึกไว้..."
+            restoreLinkedFolder()
+        } else if inApp && appFolderExists && !gameRootDisplay.isEmpty {
             gameReady = true
             gameFolders = defaults.stringArray(forKey: "gameFolderList") ?? []
             statusText = "พร้อมติดตั้ง: เลือก MOD แล้วกด INSTALL MOD"
@@ -333,6 +346,63 @@ final class ModInstallerModel: ObservableObject {
 
     // MARK: - Select Game folder
 
+    /// Resolves the saved security-scoped bookmark, checks read and write access
+    /// with the real folder, and links it again when it works. When the access is
+    /// gone the app asks the user to select the folder again.
+    func restoreLinkedFolder() {
+        guard let bookmark = defaults.data(forKey: gameBookmarkKey) else { return }
+        let relRoot = defaults.string(forKey: gameRootRelKey) ?? ""
+        gameLinkRestoring = true
+        Task.detached(priority: .userInitiated) {
+            var isStale = false
+            var scopedURL: URL?
+            defer { scopedURL?.stopAccessingSecurityScopedResource() }
+            do {
+                let fm = FileManager.default
+                let picked = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale)
+                if picked.startAccessingSecurityScopedResource() { scopedURL = picked }
+                guard (try? fm.contentsOfDirectory(at: picked, includingPropertiesForKeys: nil, options: [])) != nil else {
+                    throw NSError(domain: "ModInstaller", code: 41, userInfo: [NSLocalizedDescriptionKey: "iOS ไม่อนุญาตให้เข้าถึงโฟลเดอร์เกมที่บันทึกไว้ (สิทธิ์หมดอายุหรือถูกยกเลิก) กรุณากด SELECT GAME FOLDER ใหม่"])
+                }
+                let gameRoot = relRoot.isEmpty ? picked : picked.appendingPathComponent(relRoot, isDirectory: true)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: gameRoot.path, isDirectory: &isDir), isDir.boolValue else {
+                    throw NSError(domain: "ModInstaller", code: 42, userInfo: [NSLocalizedDescriptionKey: "ไม่พบโฟลเดอร์เกมในตำแหน่งที่บันทึกไว้ กรุณากด SELECT GAME FOLDER ใหม่"])
+                }
+                guard let detected = Self.detectResourceRoot(gameRoot) else {
+                    throw NSError(domain: "ModInstaller", code: 43, userInfo: [NSLocalizedDescriptionKey: "โฟลเดอร์ที่บันทึกไว้ไม่มีโฟลเดอร์เกมแล้ว กรุณากด SELECT GAME FOLDER ใหม่"])
+                }
+                // Real write test before the app reports the link as ready.
+                try Self.probeWrite(gameRoot)
+                var fresh: Data?
+                if isStale {
+                    fresh = try? picked.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+                }
+                let found = detected.found
+                await MainActor.run {
+                    if let fresh { self.defaults.set(fresh, forKey: self.gameBookmarkKey) }
+                    self.gameLinkRestoring = false
+                    self.gameLinked = true
+                    self.gameReady = true
+                    self.gameFolders = found
+                    self.statusText = "GAME FOLDER LINKED: \(self.gameRootDisplay)"
+                    self.errorMessage = nil
+                    self.refreshPlan()
+                }
+            } catch {
+                let message = error.localizedDescription
+                await MainActor.run {
+                    self.gameLinkRestoring = false
+                    self.gameLinked = false
+                    self.gameReady = false
+                    self.defaults.removeObject(forKey: self.gameBookmarkKey)
+                    self.statusText = "โฟลเดอร์เกมที่บันทึกไว้ใช้ไม่ได้แล้ว กรุณากด SELECT GAME FOLDER ใหม่"
+                    self.errorMessage = "ลิงก์โฟลเดอร์เกมใช้ไม่ได้: \(message)"
+                }
+            }
+        }
+    }
+
     func selectGame(url: URL) {
         guard !isWorking else { return }
         let scoped = url.startAccessingSecurityScopedResource()
@@ -375,11 +445,13 @@ final class ModInstallerModel: ObservableObject {
         gameRootDisplay = display
         gameFolders = found
         gameReady = true
+        gameLinked = !inApp
         let missing = requiredFolderNames.filter { n in !found.contains(n) }
+        let prefix = inApp ? "" : "GAME FOLDER LINKED • "
         if missing.isEmpty {
-            statusText = "โฟลเดอร์เกมถูกต้อง: พบครบ 4 โฟลเดอร์หลัก"
+            statusText = prefix + "โฟลเดอร์เกมถูกต้อง: พบครบ 4 โฟลเดอร์หลัก"
         } else {
-            statusText = "โฟลเดอร์เกมถูกต้อง (ขาด: \(missing.joined(separator: ", ")))"
+            statusText = prefix + "โฟลเดอร์เกมถูกต้อง (ขาด: \(missing.joined(separator: ", ")))"
         }
         refreshPlan()
     }
@@ -464,6 +536,10 @@ final class ModInstallerModel: ObservableObject {
         let bookmark = defaults.data(forKey: gameBookmarkKey)
         guard let relRoot = defaults.string(forKey: gameRootRelKey), inApp || bookmark != nil else {
             errorMessage = "ยังไม่ได้เลือกโฟลเดอร์เกม"
+            return
+        }
+        guard gameReady, inApp || gameLinked else {
+            errorMessage = "โฟลเดอร์เกมยังไม่พร้อม กรุณากด SELECT GAME FOLDER ใหม่"
             return
         }
         guard modReady else {
@@ -552,7 +628,8 @@ final class ModInstallerModel: ObservableObject {
                     for item in toReplace {
                         let b = backupFilesDir.appendingPathComponent(item.rel)
                         try fm.createDirectory(at: b.deletingLastPathComponent(), withIntermediateDirectories: true)
-                        try fm.copyItem(at: item.dst, to: b)
+                        let original = try Self.coordinatedRead(item.dst)
+                        try original.write(to: b, options: [])
                         backedUp.append(item.rel)
                     }
                 } catch {
@@ -572,7 +649,7 @@ final class ModInstallerModel: ObservableObject {
 
                 // Keep the MOD folder structure: create every folder before writing files.
                 for d in modDirs {
-                    try fm.createDirectory(at: gameRoot.appendingPathComponent(d), withIntermediateDirectories: true)
+                    try Self.coordinatedCreateDirectory(gameRoot.appendingPathComponent(d))
                 }
 
                 let plan: [(rel: String, src: URL, dst: URL, isReplace: Bool)] =
@@ -593,11 +670,11 @@ final class ModInstallerModel: ObservableObject {
                 var writtenAdded: [(rel: String, dst: URL)] = []
                 for (index, item) in plan.enumerated() {
                     do {
-                        try fm.createDirectory(at: item.dst.deletingLastPathComponent(), withIntermediateDirectories: true)
                         let data = try Data(contentsOf: item.src)
-                        try data.write(to: item.dst, options: [])
+                        try Self.coordinatedWrite(data, to: item.dst)
                         if !item.isReplace { writtenAdded.append((item.rel, item.dst)) }
-                        if fm.contentsEqual(atPath: item.src.path, andPath: item.dst.path) {
+                        let written = try Self.coordinatedRead(item.dst)
+                        if written == data {
                             verified += 1
                         } else {
                             failures.append("\(item.rel): ตรวจสอบไม่ตรงกับไฟล์ MOD")
@@ -620,14 +697,14 @@ final class ModInstallerModel: ObservableObject {
                     var rollbackFailed = 0
                     for item in toReplace {
                         let b = backupFilesDir.appendingPathComponent(item.rel)
-                        if let data = try? Data(contentsOf: b), (try? data.write(to: item.dst, options: [])) != nil {
+                        if let data = try? Data(contentsOf: b), (try? Self.coordinatedWrite(data, to: item.dst)) != nil {
                             // restored
                         } else {
                             rollbackFailed += 1
                         }
                     }
                     for item in writtenAdded {
-                        if (try? fm.removeItem(at: item.dst)) == nil {
+                        if (try? Self.coordinatedRemove(item.dst)) == nil {
                             rollbackFailed += 1
                         }
                     }
@@ -735,6 +812,8 @@ final class ModInstallerModel: ObservableObject {
                 guard fm.fileExists(atPath: gameRoot.path) else {
                     throw NSError(domain: "ModInstaller", code: 20, userInfo: [NSLocalizedDescriptionKey: "ไม่พบโฟลเดอร์เกมสำหรับคืนค่า"])
                 }
+                // Real write test before restoring files.
+                try Self.probeWrite(gameRoot)
 
                 let backupFilesDir = latest.appendingPathComponent("files", isDirectory: true)
                 guard fm.fileExists(atPath: backupFilesDir.path) else {
@@ -747,9 +826,8 @@ final class ModInstallerModel: ObservableObject {
                 for (index, item) in all.enumerated() {
                     let dest = gameRoot.appendingPathComponent(item.rel)
                     do {
-                        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                         let data = try Data(contentsOf: item.url)
-                        try data.write(to: dest, options: [])
+                        try Self.coordinatedWrite(data, to: dest)
                         restored += 1
                     } catch {
                         failed += 1
@@ -804,14 +882,70 @@ final class ModInstallerModel: ObservableObject {
 
     /// Writes and removes a small probe file to prove the app can write in this folder.
     nonisolated static func probeWrite(_ root: URL) throws {
-        let fm = FileManager.default
         let probe = root.appendingPathComponent(".lunyx_write_test_\(UUID().uuidString.prefix(8))")
         do {
-            try Data([0x4c, 0x75]).write(to: probe, options: [])
-            try? fm.removeItem(at: probe)
+            try coordinatedWrite(Data([0x4c, 0x75]), to: probe)
+            try? coordinatedRemove(probe)
         } catch {
             throw NSError(domain: "ModInstaller", code: 34, userInfo: [NSLocalizedDescriptionKey: "ไม่มีสิทธิ์เขียนในโฟลเดอร์ '\(root.lastPathComponent)': \(error.localizedDescription)"])
         }
+    }
+
+    // MARK: - Coordinated access for files outside the app (NSFileCoordinator)
+
+    nonisolated static func coordinatedRead(_ url: URL) throws -> Data {
+        var coordError: NSError?
+        var result: Result<Data, Error>?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordError) { target in
+            result = Result { try Data(contentsOf: target) }
+        }
+        if let e = coordError { throw e }
+        guard let r = result else {
+            throw NSError(domain: "ModInstaller", code: 50, userInfo: [NSLocalizedDescriptionKey: "อ่านไฟล์ '\(url.lastPathComponent)' ไม่สำเร็จ"])
+        }
+        return try r.get()
+    }
+
+    nonisolated static func coordinatedWrite(_ data: Data, to url: URL) throws {
+        let fm = FileManager.default
+        var coordError: NSError?
+        var thrown: Error?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(writingItemAt: url, options: [], error: &coordError) { target in
+            do {
+                try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: target, options: [])
+            } catch { thrown = error }
+        }
+        if let e = coordError { throw e }
+        if let t = thrown { throw t }
+    }
+
+    nonisolated static func coordinatedCreateDirectory(_ url: URL) throws {
+        let fm = FileManager.default
+        var coordError: NSError?
+        var thrown: Error?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(writingItemAt: url, options: [], error: &coordError) { target in
+            do { try fm.createDirectory(at: target, withIntermediateDirectories: true) } catch { thrown = error }
+        }
+        if let e = coordError { throw e }
+        if let t = thrown { throw t }
+    }
+
+    nonisolated static func coordinatedRemove(_ url: URL) throws {
+        let fm = FileManager.default
+        var coordError: NSError?
+        var thrown: Error?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(writingItemAt: url, options: .forDeleting, error: &coordError) { target in
+            do {
+                if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+            } catch { thrown = error }
+        }
+        if let e = coordError { throw e }
+        if let t = thrown { throw t }
     }
 
     nonisolated static func existingFolders(in root: URL) -> [String] {
