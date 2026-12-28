@@ -51,7 +51,10 @@ struct GameScanResult: Sendable {
     var accessError: String?
     var candidates: [GameCandidate] = []
     var bookmark: Data?
+    var scopedAccess = false
+    var readable = false
     var writable = false
+    var writeTested = false
     var writeError: String?
     var totalFiles = 0
     var preview = ""
@@ -86,6 +89,14 @@ final class ModInstallerModel: ObservableObject {
     @Published var gameCandidates: [GameCandidate] = []
     /// Number of files inside the detected game folder.
     @Published var gameTotalFiles = 0
+    /// Folder Picker test values. They stay visible even when the picked folder
+    /// does not hold the game structure (for example a TEST folder).
+    @Published var folderPickerReceived = false
+    @Published var folderPickerName = ""
+    @Published var folderPickerPath = ""
+    @Published var folderScopeStatus = "-"
+    @Published var folderReadStatus = "-"
+    @Published var folderWriteStatus = "-"
     /// GAME FOUND / GAME STRUCTURE INCOMPLETE / GAME NOT FOUND / SCANNING...
     @Published var gameDetectionStatus = "GAME NOT FOUND"
     /// Text shown for GAME ACCESS STATUS.
@@ -446,7 +457,10 @@ final class ModInstallerModel: ObservableObject {
             do {
                 let fm = FileManager.default
                 let picked = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale)
-                if picked.startAccessingSecurityScopedResource() { scopedURL = picked }
+                let pickedScoped = picked.startAccessingSecurityScopedResource()
+                if pickedScoped { scopedURL = picked }
+                let pickedName = picked.lastPathComponent
+                let pickedPath = picked.path
                 guard (try? fm.contentsOfDirectory(at: picked, includingPropertiesForKeys: nil, options: [])) != nil else {
                     throw NSError(domain: "ModInstaller", code: 41, userInfo: [NSLocalizedDescriptionKey: "iOS ไม่อนุญาตให้เข้าถึงโฟลเดอร์เกมที่บันทึกไว้ (สิทธิ์หมดอายุหรือถูกยกเลิก) กรุณากด SCAN GAME FOLDER ใหม่"])
                 }
@@ -474,6 +488,12 @@ final class ModInstallerModel: ObservableObject {
                 let found = detection.found
                 await MainActor.run {
                     if let fresh { self.defaults.set(fresh, forKey: self.gameBookmarkKey) }
+                    self.folderPickerReceived = true
+                    self.folderPickerName = pickedName
+                    self.folderPickerPath = pickedPath
+                    self.folderScopeStatus = pickedScoped ? "GRANTED" : "NOT GRANTED"
+                    self.folderReadStatus = "READ OK"
+                    self.folderWriteStatus = writable ? "WRITE OK" : "WRITE ACCESS DENIED"
                     self.gameLinkRestoring = false
                     self.gameLinked = true
                     self.gameReady = true
@@ -506,6 +526,9 @@ final class ModInstallerModel: ObservableObject {
                     self.gameAccessStatus = "NO ACCESS"
                     self.gameCandidates = []
                     self.gameTotalFiles = 0
+                    self.folderScopeStatus = "NOT GRANTED"
+                    self.folderReadStatus = "READ ACCESS DENIED"
+                    self.folderWriteStatus = "-"
                     self.defaults.removeObject(forKey: self.gameBookmarkKey)
                     self.statusText = "โฟลเดอร์เกมที่บันทึกไว้ใช้ไม่ได้แล้ว กรุณากด SCAN GAME FOLDER ใหม่"
                     self.errorMessage = "ลิงก์โฟลเดอร์เกมใช้ไม่ได้: \(message)"
@@ -525,6 +548,12 @@ final class ModInstallerModel: ObservableObject {
         restoreSummary = nil
         gameCandidates = []
         gameTotalFiles = 0
+        folderPickerReceived = true
+        folderPickerName = url.lastPathComponent
+        folderPickerPath = url.path
+        folderScopeStatus = "CHECKING..."
+        folderReadStatus = "CHECKING..."
+        folderWriteStatus = "-"
         gameLinkRestoring = true
         gameDetectionStatus = "SCANNING..."
         gameAccessStatus = "CHECKING..."
@@ -544,26 +573,35 @@ final class ModInstallerModel: ObservableObject {
     nonisolated static func inspectPickedFolder(url: URL) -> GameScanResult {
         var result = GameScanResult()
         let scoped = url.startAccessingSecurityScopedResource()
+        result.scopedAccess = scoped
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         if let denied = accessError(for: url, scoped: scoped) {
             result.accessError = denied.localizedDescription
             return result
         }
+        result.readable = true
         let candidates = detectGameCandidates(url)
         result.candidates = candidates
         result.preview = topLevelPreview(url)
-        guard let best = candidates.first, best.score == requiredFolderNames.count else { return result }
-        // Save the bookmark of the folder the user allowed while the scope is active.
-        result.bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-        let root = best.display.isEmpty ? url : url.appendingPathComponent(best.display, isDirectory: true)
-        result.totalFiles = countFiles(root: root)
+        let testRoot: URL
+        if let best = candidates.first, best.score == requiredFolderNames.count {
+            // Save the bookmark of the folder the user allowed while the scope is active.
+            result.bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            testRoot = best.display.isEmpty ? url : url.appendingPathComponent(best.display, isDirectory: true)
+            result.totalFiles = countFiles(root: testRoot)
+        } else {
+            // TEST folder or incomplete game folder: still test write access on
+            // the picked folder so read and write results are reported separately.
+            testRoot = url
+        }
         do {
-            try probeWrite(root)
+            try probeWrite(testRoot)
             result.writable = true
         } catch {
             result.writable = false
             result.writeError = error.localizedDescription
         }
+        result.writeTested = true
         return result
     }
 
@@ -571,15 +609,24 @@ final class ModInstallerModel: ObservableObject {
         gameLinkRestoring = false
         gameCandidates = []
         gameTotalFiles = 0
+        folderPickerReceived = true
+        folderPickerName = pickedName
+        folderPickerPath = pickedPath
+        folderScopeStatus = r.scopedAccess ? "GRANTED" : "NOT GRANTED"
+        folderReadStatus = r.readable ? "READ OK" : "READ ACCESS DENIED"
+        folderWriteStatus = r.writeTested ? (r.writable ? "WRITE OK" : "WRITE ACCESS DENIED") : "-"
+        let pickerReport = "\nSELECTED FOLDER: \(pickedName)\nSECURITY-SCOPED ACCESS: \(folderScopeStatus)\nREAD TEST: \(folderReadStatus)\nWRITE TEST: \(folderWriteStatus)"
         if let access = r.accessError {
             clearGameState(status: "READ ACCESS DENIED", access: "READ ACCESS DENIED")
-            errorMessage = "READ ACCESS DENIED: \(access)"
+            statusText = "READ ACCESS DENIED: \(pickedName)"
+            errorMessage = "READ ACCESS DENIED: \(access)" + pickerReport
             return
         }
         let candidates = r.candidates
         guard let best = candidates.first else {
             clearGameState(status: "GAME NOT FOUND", access: "NO GAME FOLDER")
-            errorMessage = "GAME NOT FOUND: ไม่พบ Ages, AssetRefs, Databin หรือ Prefab_Characters ใน '\(pickedName)' (พบ: \(r.preview))"
+            statusText = "FOLDER RECEIVED: \(pickedName) • GAME NOT FOUND"
+            errorMessage = "GAME NOT FOUND: ไม่พบ Ages, AssetRefs, Databin หรือ Prefab_Characters ใน '\(pickedName)' (พบ: \(r.preview))" + pickerReport
             return
         }
         if best.score < requiredFolderNames.count {
@@ -591,7 +638,8 @@ final class ModInstallerModel: ObservableObject {
             gameMissingFolders = best.missing + best.unreadable
             let missing = best.missing.isEmpty ? "-" : best.missing.joined(separator: ", ")
             let unreadable = best.unreadable.isEmpty ? "" : " • อ่านไฟล์ไม่ได้: \(best.unreadable.joined(separator: ", "))"
-            errorMessage = "GAME STRUCTURE INCOMPLETE: ขาด \(missing)\(unreadable) ใน '\(pickedName)'"
+            statusText = "GAME STRUCTURE INCOMPLETE: \(pickedName)"
+            errorMessage = "GAME STRUCTURE INCOMPLETE: ขาด \(missing)\(unreadable) ใน '\(pickedName)'" + pickerReport
             return
         }
         if candidates.count > 1 {
@@ -608,7 +656,7 @@ final class ModInstallerModel: ObservableObject {
                 defaults.set(pickedName, forKey: gameNameKey)
                 defaults.set(pickedPath, forKey: gamePathKey)
             }
-            statusText = "พบหลายตำแหน่งที่ใกล้เคียงกัน กรุณายืนยันตำแหน่งเกมที่ถูกต้อง"
+            statusText = "พบหลายตำแหน่งที่ใกล้เคียงกัน กรุณายืนยันตำแหน่งเกมที่ถูกต้อง\nWRITE TEST: \(folderWriteStatus)"
             return
         }
         // One clean game folder: connect it.
@@ -623,12 +671,12 @@ final class ModInstallerModel: ObservableObject {
         if r.writable {
             gameWritable = true
             gameAccessStatus = "READ + WRITE OK"
-            statusText = "GAME FOLDER CONNECTED • GAME FOUND: \(display)"
+            statusText = "GAME FOLDER CONNECTED • GAME FOUND: \(display) • READ OK • WRITE OK"
         } else {
             gameWritable = false
             gameAccessStatus = "WRITE ACCESS DENIED"
             statusText = "WRITE ACCESS DENIED: \(display)"
-            errorMessage = "WRITE ACCESS DENIED: \(r.writeError ?? "ไม่มีสิทธิ์เขียนในโฟลเดอร์เกม")"
+            errorMessage = "WRITE ACCESS DENIED: \(r.writeError ?? "ไม่มีสิทธิ์เขียนในโฟลเดอร์เกม")" + pickerReport
         }
         refreshPlan()
     }
@@ -672,7 +720,10 @@ final class ModInstallerModel: ObservableObject {
             do {
                 let fm = FileManager.default
                 let picked = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale)
-                if picked.startAccessingSecurityScopedResource() { scopedURL = picked }
+                let pickedScoped = picked.startAccessingSecurityScopedResource()
+                if pickedScoped { scopedURL = picked }
+                let pickedName = picked.lastPathComponent
+                let pickedPath = picked.path
                 let root = candidate.display.isEmpty ? picked : picked.appendingPathComponent(candidate.display, isDirectory: true)
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else {
@@ -685,19 +736,23 @@ final class ModInstallerModel: ObservableObject {
                     writable = false
                     writeError = error.localizedDescription
                 }
-                let name = picked.lastPathComponent
-                let display = candidate.display.isEmpty ? name : name + "/" + candidate.display
-                let path = picked.path
+                let display = candidate.display.isEmpty ? pickedName : pickedName + "/" + candidate.display
                 let found = candidate.found
                 let missing = candidate.missing + candidate.unreadable
                 let rel = candidate.display
                 await MainActor.run {
+                    self.folderPickerReceived = true
+                    self.folderPickerName = pickedName
+                    self.folderPickerPath = pickedPath
+                    self.folderScopeStatus = pickedScoped ? "GRANTED" : "NOT GRANTED"
+                    self.folderReadStatus = "READ OK"
+                    self.folderWriteStatus = writable ? "WRITE OK" : "WRITE ACCESS DENIED"
                     self.gameLinkRestoring = false
                     self.defaults.set(rel, forKey: self.gameRootRelKey)
                     self.defaults.set(false, forKey: self.gameInAppKey)
                     self.defaults.set(found, forKey: "gameFolderList")
-                    self.gameName = name
-                    self.gamePath = path
+                    self.gameName = pickedName
+                    self.gamePath = pickedPath
                     self.gameRootDisplay = display
                     self.gameFolders = found
                     self.gameMissingFolders = missing
@@ -730,6 +785,9 @@ final class ModInstallerModel: ObservableObject {
                     self.gameWritable = false
                     self.gameDetectionStatus = "GAME NOT FOUND"
                     self.gameAccessStatus = "NO ACCESS"
+                    self.folderScopeStatus = "NOT GRANTED"
+                    self.folderReadStatus = "READ ACCESS DENIED"
+                    self.folderWriteStatus = "-"
                     self.defaults.removeObject(forKey: self.gameBookmarkKey)
                     self.statusText = "โฟลเดอร์เกมที่เลือกใช้ไม่ได้ กรุณากด SELECT GAME FOLDER ใหม่"
                     self.errorMessage = "เชื่อมต่อโฟลเดอร์เกมไม่สำเร็จ: \(message)"

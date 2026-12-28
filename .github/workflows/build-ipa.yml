@@ -56,4 +56,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest ModInstaller.ipa --title "MOD Installer (latest)" --notes "Unsigned IPA for ESign. Install: open link in Safari on iPhone, download, then import to ESign."
+          gh release create latest ModInstaller.ipa --title "MOD Installer (latest)" --notes "IPA for AltStore Classic (AltServer on Windows) and ESign. AltStore re-signs the app with your own Apple ID; the installed Bundle ID gets the AltStore Team ID suffix (com.lunyx.modinstaller23086.<TEAMID>) and the embedded App ID matches it. Do not enable Randomize Bundle IDs or App Clone. The IPA itself keeps Bundle ID com.lunyx.modinstaller23086."

@@ -149,7 +149,7 @@ final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate {
                         if !info.warningText.isEmpty {
                             message += "\n\(info.warningText)"
                         }
-                        message += "\nกรุณาเลือกจาก Browse > On My iPhone (ไม่ใช้ช่องค้นหา) หากยังเกิดซ้ำ ให้เซ็นแอปใหม่ใน ESign ด้วย Apple ID ของคุณเอง (Sign with Apple ID) เพื่อให้ Provisioning Profile ตรงกับ Bundle ID นี้"
+                        message += "\nกรุณาเลือกจาก Browse > On My iPhone (ไม่ใช้ช่องค้นหา) หากยังเกิดซ้ำ ให้ติดตั้งใหม่ผ่าน AltStore ด้วย Apple ID ของคุณเอง (AltServer จะเซ็นแอปให้) หรือใน ESign เลือก Sign with Apple ID และห้ามเปิด App Clone หรือ Randomize Bundle IDs"
                         fail(message)
                         return
                     }

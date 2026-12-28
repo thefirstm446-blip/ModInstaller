@@ -36,6 +36,7 @@ struct ContentView: View {
                     header
                     signingCard
                     gameCard
+                    folderPickerCard
                     modCard
                     statsCard
                     planCard
@@ -82,31 +83,49 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
     private var signingCard: some View {
         let info = SigningInfo.current
-        if !info.warningText.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("การเซ็นแอป", systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.orange)
-                Text(info.warningText)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(info.diagnosisLine)
+        let warn = !info.warningText.isEmpty
+        let color = warn ? Color.orange : Color.green
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(warn ? "การเซ็นแอป" : "APP SIGNING OK", systemImage: warn ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(color)
+            Text(warn ? info.warningText : info.infoText)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(info.diagnosisLines, id: \.self) { line in
+                Text(line)
                     .font(.caption2.monospaced())
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.white.opacity(0.6))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Color.orange.opacity(0.14))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.orange.opacity(0.45), lineWidth: 1))
-            )
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(color.opacity(0.12))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(color.opacity(0.45), lineWidth: 1))
+        )
+    }
+
+    private var folderPickerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("FOLDER PICKER TEST", systemImage: "folder.badge.questionmark")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(cyan)
+            row("FOLDER PICKER CALLBACK", model.folderPickerReceived ? "URL RECEIVED" : "-")
+            row("SELECTED FOLDER", model.folderPickerName.isEmpty ? "-" : model.folderPickerName)
+            row("SELECTED FOLDER PATH", model.folderPickerPath.isEmpty ? "-" : model.folderPickerPath)
+            row("SECURITY-SCOPED ACCESS", model.folderScopeStatus)
+            row("READ TEST", model.folderReadStatus)
+            row("WRITE TEST", model.folderWriteStatus)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
     }
 
     private var header: some View {
