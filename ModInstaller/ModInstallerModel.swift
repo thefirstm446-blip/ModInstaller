@@ -23,6 +23,18 @@ struct RestoreSummary: Identifiable, Sendable {
     let failed: Int
 }
 
+/// One folder inside the allowed location that holds game folders.
+struct GameCandidate: Identifiable, Sendable {
+    /// Path relative to the folder the user picked. Empty means the picked folder itself.
+    let display: String
+    let found: [String]
+    let missing: [String]
+    let unreadable: [String]
+    let score: Int
+    var id: String { display.isEmpty ? "." : display }
+    var label: String { display.isEmpty ? "(โฟลเดอร์ที่เลือก)" : display }
+}
+
 /// Result of the auto game detection scan on a folder the user allowed.
 struct GameDetection: Sendable {
     enum State: Sendable { case found, incomplete, notFound }
@@ -31,6 +43,18 @@ struct GameDetection: Sendable {
     let found: [String]
     let missing: [String]
     let unreadable: [String]
+    let candidates: [GameCandidate]
+}
+
+/// Data collected while the picked folder is checked inside its security scope.
+struct GameScanResult: Sendable {
+    var accessError: String?
+    var candidates: [GameCandidate] = []
+    var bookmark: Data?
+    var writable = false
+    var writeError: String?
+    var totalFiles = 0
+    var preview = ""
 }
 
 /// Main folders detected inside a MOD folder or a game resource folder.
@@ -58,6 +82,10 @@ final class ModInstallerModel: ObservableObject {
     @Published var gameRootDisplay = ""
     @Published var gameFolders: [String] = []
     @Published var gameMissingFolders: [String] = []
+    /// Game-like folders found when the picked location holds more than one.
+    @Published var gameCandidates: [GameCandidate] = []
+    /// Number of files inside the detected game folder.
+    @Published var gameTotalFiles = 0
     /// GAME FOUND / GAME STRUCTURE INCOMPLETE / GAME NOT FOUND / SCANNING...
     @Published var gameDetectionStatus = "GAME NOT FOUND"
     /// Text shown for GAME ACCESS STATUS.
@@ -107,6 +135,21 @@ final class ModInstallerModel: ObservableObject {
 
     var gameInAppFolder: Bool { defaults.bool(forKey: gameInAppKey) }
 
+    /// True when a game folder is selected, linked and readable.
+    var gameConnected: Bool {
+        gameReady && gameReadable && (gameInAppFolder || gameLinked)
+    }
+
+    /// Short summary for GAME STRUCTURE DETECTED.
+    var gameStructureText: String {
+        if gameFolders.isEmpty && gameMissingFolders.isEmpty { return "-" }
+        let found = requiredFolderNames.filter { gameFolders.contains($0) }
+        var text = "\(found.count)/\(requiredFolderNames.count)"
+        if !found.isEmpty { text += " (" + found.joined(separator: ", ") + ")" }
+        if !gameMissingFolders.isEmpty { text += " • ขาด: " + gameMissingFolders.joined(separator: ", ") }
+        return text
+    }
+
     var canInstall: Bool {
         guard modReady && gameReady && gameWritable && !isWorking else { return false }
         return gameInAppFolder || (gameLinked && defaults.data(forKey: gameBookmarkKey) != nil)
@@ -143,6 +186,8 @@ final class ModInstallerModel: ObservableObject {
             gameAccessStatus = "READ + WRITE OK"
             gameFolders = defaults.stringArray(forKey: "gameFolderList") ?? []
             gameMissingFolders = requiredFolderNames.filter { n in !gameFolders.contains(n) }
+            if gameName.isEmpty { gameName = (gameRootDisplay as NSString).lastPathComponent }
+            gameTotalFiles = Self.countFiles(root: documentsURL.appendingPathComponent(gameRootDisplay, isDirectory: true))
             statusText = "พร้อมติดตั้ง: เลือก MOD แล้วกด INSTALL MOD"
         } else if inApp {
             // The Game folder in the app folder was removed.
@@ -412,8 +457,9 @@ final class ModInstallerModel: ObservableObject {
                 }
                 let detection = Self.detectGame(gameRoot)
                 guard detection.state == .found, let root = detection.root else {
-                    throw NSError(domain: "ModInstaller", code: 43, userInfo: [NSLocalizedDescriptionKey: "โฟลเดอร์ที่บันทึกไว้ไม่มีโครงสร้างเกมครบแล้ว กรุณากด SCAN GAME FOLDER ใหม่"])
+                    throw NSError(domain: "ModInstaller", code: 43, userInfo: [NSLocalizedDescriptionKey: "โฟลเดอร์ที่บันทึกไว้ไม่มีโครงสร้างเกมครบแล้ว กรุณากด SELECT GAME FOLDER ใหม่"])
                 }
+                let totalFiles = Self.countFiles(root: root)
                 // Real write test before the app reports the link as ready.
                 var writable = true
                 var writeError: String?
@@ -437,8 +483,10 @@ final class ModInstallerModel: ObservableObject {
                     self.gameAccessStatus = writable ? "READ + WRITE OK" : "WRITE ACCESS DENIED"
                     self.gameFolders = found
                     self.gameMissingFolders = []
+                    self.gameCandidates = []
+                    self.gameTotalFiles = totalFiles
                     if writable {
-                        self.statusText = "GAME FOLDER LINKED • GAME FOUND: \(self.gameRootDisplay)"
+                        self.statusText = "GAME FOLDER CONNECTED • GAME FOUND: \(self.gameRootDisplay)"
                         self.errorMessage = nil
                     } else {
                         self.statusText = "WRITE ACCESS DENIED: \(self.gameRootDisplay)"
@@ -456,6 +504,8 @@ final class ModInstallerModel: ObservableObject {
                     self.gameWritable = false
                     self.gameDetectionStatus = "GAME NOT FOUND"
                     self.gameAccessStatus = "NO ACCESS"
+                    self.gameCandidates = []
+                    self.gameTotalFiles = 0
                     self.defaults.removeObject(forKey: self.gameBookmarkKey)
                     self.statusText = "โฟลเดอร์เกมที่บันทึกไว้ใช้ไม่ได้แล้ว กรุณากด SCAN GAME FOLDER ใหม่"
                     self.errorMessage = "ลิงก์โฟลเดอร์เกมใช้ไม่ได้: \(message)"
@@ -464,68 +514,226 @@ final class ModInstallerModel: ObservableObject {
         }
     }
 
-    /// Scans a folder the user allowed (the RoV folder, or a parent folder that
-    /// holds RoV). The scan checks the real structure and readable files, then
-    /// saves a security-scoped bookmark of the allowed folder.
+    /// Scans a folder the user allowed through the native folder picker.
+    /// The work runs in the background. It checks real read access, finds every
+    /// folder that looks like the game structure, counts files and proves write
+    /// access before the app reports the folder as connected.
     func scanGame(url: URL) {
         guard !isWorking else { return }
+        errorMessage = nil
+        installSummary = nil
+        restoreSummary = nil
+        gameCandidates = []
+        gameTotalFiles = 0
+        gameLinkRestoring = true
+        gameDetectionStatus = "SCANNING..."
+        gameAccessStatus = "CHECKING..."
+        statusText = "กำลังตรวจสอบโฟลเดอร์ '\(url.lastPathComponent)'..."
+        let pickedName = url.lastPathComponent
+        let pickedPath = url.path
+        Task.detached(priority: .userInitiated) {
+            let result = Self.inspectPickedFolder(url: url)
+            await MainActor.run {
+                self.applyScanResult(result, pickedName: pickedName, pickedPath: pickedPath)
+            }
+        }
+    }
+
+    /// Runs inside the security scope of the picked URL and stops the scope
+    /// only after every read, write test and bookmark operation is done.
+    nonisolated static func inspectPickedFolder(url: URL) -> GameScanResult {
+        var result = GameScanResult()
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let denied = accessError(for: url, scoped: scoped) {
+            result.accessError = denied.localizedDescription
+            return result
+        }
+        let candidates = detectGameCandidates(url)
+        result.candidates = candidates
+        result.preview = topLevelPreview(url)
+        guard let best = candidates.first, best.score == requiredFolderNames.count else { return result }
+        // Save the bookmark of the folder the user allowed while the scope is active.
+        result.bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        let root = best.display.isEmpty ? url : url.appendingPathComponent(best.display, isDirectory: true)
+        result.totalFiles = countFiles(root: root)
         do {
-            if let denied = Self.accessError(for: url, scoped: scoped) {
-                gameDetectionStatus = "GAME NOT FOUND"
-                gameAccessStatus = "READ ACCESS DENIED"
-                gameReadable = false
-                gameWritable = false
-                throw denied
-            }
-            let detection = Self.detectGame(url)
-            switch detection.state {
-            case .notFound:
-                gameDetectionStatus = "GAME NOT FOUND"
-                gameAccessStatus = "NO GAME FOLDER"
-                gameReadable = false
-                gameWritable = false
-                gameFolders = []
-                gameMissingFolders = []
-                errorMessage = "GAME NOT FOUND: ไม่พบ Ages, AssetRefs, Databin หรือ Prefab_Characters ใน '\(url.lastPathComponent)' (พบ: \(Self.topLevelPreview(url)))"
-            case .incomplete:
-                gameDetectionStatus = "GAME STRUCTURE INCOMPLETE"
-                gameAccessStatus = "INCOMPLETE"
-                gameReadable = false
-                gameWritable = false
-                gameFolders = detection.found + detection.unreadable
-                gameMissingFolders = detection.missing + detection.unreadable
-                let missing = detection.missing.isEmpty ? "-" : detection.missing.joined(separator: ", ")
-                let unreadable = detection.unreadable.isEmpty ? "" : " • อ่านไฟล์ไม่ได้: \(detection.unreadable.joined(separator: ", "))"
-                errorMessage = "GAME STRUCTURE INCOMPLETE: ขาด \(missing)\(unreadable) ใน '\(url.lastPathComponent)'"
-            case .found:
-                guard let gameRoot = detection.root else { return }
-                // Save the bookmark of the folder the user allowed.
-                let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
-                let rel = Self.relativePath(of: gameRoot, from: url)
-                let display = rel.isEmpty ? url.lastPathComponent : url.lastPathComponent + "/" + rel
-                applyGame(name: url.lastPathComponent, rootRel: rel, path: url.path, display: display, found: detection.found, bookmark: bookmark, inApp: false)
-                gameDetectionStatus = "GAME FOUND"
-                gameMissingFolders = []
-                gameReadable = true
-                // Real write test before install can start.
-                do {
-                    try Self.probeWrite(gameRoot)
-                    gameWritable = true
-                    gameAccessStatus = "READ + WRITE OK"
-                } catch {
-                    gameWritable = false
-                    gameAccessStatus = "WRITE ACCESS DENIED"
-                    statusText = "WRITE ACCESS DENIED: \(display)"
-                    errorMessage = "WRITE ACCESS DENIED: \(error.localizedDescription)"
-                }
-                installSummary = nil
-                restoreSummary = nil
-                refreshPlan()
-            }
+            try probeWrite(root)
+            result.writable = true
         } catch {
-            errorMessage = "สแกนโฟลเดอร์เกมไม่สำเร็จ: \(error.localizedDescription)"
+            result.writable = false
+            result.writeError = error.localizedDescription
+        }
+        return result
+    }
+
+    private func applyScanResult(_ r: GameScanResult, pickedName: String, pickedPath: String) {
+        gameLinkRestoring = false
+        gameCandidates = []
+        gameTotalFiles = 0
+        if let access = r.accessError {
+            clearGameState(status: "READ ACCESS DENIED", access: "READ ACCESS DENIED")
+            errorMessage = "READ ACCESS DENIED: \(access)"
+            return
+        }
+        let candidates = r.candidates
+        guard let best = candidates.first else {
+            clearGameState(status: "GAME NOT FOUND", access: "NO GAME FOLDER")
+            errorMessage = "GAME NOT FOUND: ไม่พบ Ages, AssetRefs, Databin หรือ Prefab_Characters ใน '\(pickedName)' (พบ: \(r.preview))"
+            return
+        }
+        if best.score < requiredFolderNames.count {
+            clearGameState(status: "GAME STRUCTURE INCOMPLETE", access: "INCOMPLETE")
+            gameName = pickedName
+            gamePath = pickedPath
+            gameRootDisplay = best.display.isEmpty ? pickedName : pickedName + "/" + best.display
+            gameFolders = best.found + best.unreadable
+            gameMissingFolders = best.missing + best.unreadable
+            let missing = best.missing.isEmpty ? "-" : best.missing.joined(separator: ", ")
+            let unreadable = best.unreadable.isEmpty ? "" : " • อ่านไฟล์ไม่ได้: \(best.unreadable.joined(separator: ", "))"
+            errorMessage = "GAME STRUCTURE INCOMPLETE: ขาด \(missing)\(unreadable) ใน '\(pickedName)'"
+            return
+        }
+        if candidates.count > 1 {
+            // More than one folder looks like the game folder. Let the user confirm.
+            clearGameState(status: "CONFIRM GAME FOLDER", access: "WAITING FOR CONFIRMATION")
+            gameCandidates = candidates
+            gameName = pickedName
+            gamePath = pickedPath
+            gameRootDisplay = pickedName
+            if let bookmark = r.bookmark {
+                defaults.set(bookmark, forKey: gameBookmarkKey)
+                defaults.set(best.display, forKey: gameRootRelKey)
+                defaults.set(false, forKey: gameInAppKey)
+                defaults.set(pickedName, forKey: gameNameKey)
+                defaults.set(pickedPath, forKey: gamePathKey)
+            }
+            statusText = "พบหลายตำแหน่งที่ใกล้เคียงกัน กรุณายืนยันตำแหน่งเกมที่ถูกต้อง"
+            return
+        }
+        // One clean game folder: connect it.
+        let display = best.display.isEmpty ? pickedName : pickedName + "/" + best.display
+        applyGame(name: pickedName, rootRel: best.display, path: pickedPath, display: display, found: best.found, bookmark: r.bookmark, inApp: false)
+        gameDetectionStatus = "GAME FOUND"
+        gameMissingFolders = []
+        gameReadable = true
+        gameTotalFiles = r.totalFiles
+        installSummary = nil
+        restoreSummary = nil
+        if r.writable {
+            gameWritable = true
+            gameAccessStatus = "READ + WRITE OK"
+            statusText = "GAME FOLDER CONNECTED • GAME FOUND: \(display)"
+        } else {
+            gameWritable = false
+            gameAccessStatus = "WRITE ACCESS DENIED"
+            statusText = "WRITE ACCESS DENIED: \(display)"
+            errorMessage = "WRITE ACCESS DENIED: \(r.writeError ?? "ไม่มีสิทธิ์เขียนในโฟลเดอร์เกม")"
+        }
+        refreshPlan()
+    }
+
+    /// Clears the game state when a new scan is not accepted. The app must not
+    /// keep an old GAME FOUND state for a folder that was not accepted.
+    private func clearGameState(status: String, access: String) {
+        gameReady = false
+        gameLinked = false
+        gameReadable = false
+        gameWritable = false
+        gameDetectionStatus = status
+        gameAccessStatus = access
+        gameFolders = []
+        gameMissingFolders = []
+        gameCandidates = []
+        gameTotalFiles = 0
+        gameName = ""
+        gamePath = ""
+        gameRootDisplay = ""
+        statusText = status
+    }
+
+    /// Uses the folder the user confirmed when the picked location holds more
+    /// than one game-like folder.
+    func confirmGameCandidate(_ candidate: GameCandidate) {
+        guard !isWorking, !gameLinkRestoring else { return }
+        guard let bookmark = defaults.data(forKey: gameBookmarkKey) else {
+            errorMessage = "ไม่พบโฟลเดอร์เกมที่เลือกไว้ กรุณากด SELECT GAME FOLDER ใหม่"
+            return
+        }
+        gameLinkRestoring = true
+        gameCandidates = []
+        errorMessage = nil
+        statusText = "กำลังตรวจสอบโฟลเดอร์ที่เลือก..."
+        Task.detached(priority: .userInitiated) {
+            var isStale = false
+            var scopedURL: URL?
+            defer { scopedURL?.stopAccessingSecurityScopedResource() }
+            do {
+                let fm = FileManager.default
+                let picked = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale)
+                if picked.startAccessingSecurityScopedResource() { scopedURL = picked }
+                let root = candidate.display.isEmpty ? picked : picked.appendingPathComponent(candidate.display, isDirectory: true)
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else {
+                    throw NSError(domain: "ModInstaller", code: 44, userInfo: [NSLocalizedDescriptionKey: "ไม่พบโฟลเดอร์ที่เลือก กรุณากด SELECT GAME FOLDER ใหม่"])
+                }
+                let totalFiles = Self.countFiles(root: root)
+                var writable = true
+                var writeError: String?
+                do { try Self.probeWrite(root) } catch {
+                    writable = false
+                    writeError = error.localizedDescription
+                }
+                let name = picked.lastPathComponent
+                let display = candidate.display.isEmpty ? name : name + "/" + candidate.display
+                let path = picked.path
+                let found = candidate.found
+                let missing = candidate.missing + candidate.unreadable
+                let rel = candidate.display
+                await MainActor.run {
+                    self.gameLinkRestoring = false
+                    self.defaults.set(rel, forKey: self.gameRootRelKey)
+                    self.defaults.set(false, forKey: self.gameInAppKey)
+                    self.defaults.set(found, forKey: "gameFolderList")
+                    self.gameName = name
+                    self.gamePath = path
+                    self.gameRootDisplay = display
+                    self.gameFolders = found
+                    self.gameMissingFolders = missing
+                    self.gameCandidates = []
+                    self.gameReady = true
+                    self.gameLinked = true
+                    self.gameReadable = true
+                    self.gameWritable = writable
+                    self.gameDetectionStatus = "GAME FOUND"
+                    self.gameAccessStatus = writable ? "READ + WRITE OK" : "WRITE ACCESS DENIED"
+                    self.gameTotalFiles = totalFiles
+                    self.installSummary = nil
+                    self.restoreSummary = nil
+                    if writable {
+                        self.statusText = "GAME FOLDER CONNECTED • GAME FOUND: \(display)"
+                        self.errorMessage = nil
+                    } else {
+                        self.statusText = "WRITE ACCESS DENIED: \(display)"
+                        self.errorMessage = "WRITE ACCESS DENIED: \(writeError ?? "ไม่มีสิทธิ์เขียนในโฟลเดอร์เกม")"
+                    }
+                    self.refreshPlan()
+                }
+            } catch {
+                let message = error.localizedDescription
+                await MainActor.run {
+                    self.gameLinkRestoring = false
+                    self.gameLinked = false
+                    self.gameReady = false
+                    self.gameReadable = false
+                    self.gameWritable = false
+                    self.gameDetectionStatus = "GAME NOT FOUND"
+                    self.gameAccessStatus = "NO ACCESS"
+                    self.defaults.removeObject(forKey: self.gameBookmarkKey)
+                    self.statusText = "โฟลเดอร์เกมที่เลือกใช้ไม่ได้ กรุณากด SELECT GAME FOLDER ใหม่"
+                    self.errorMessage = "เชื่อมต่อโฟลเดอร์เกมไม่สำเร็จ: \(message)"
+                }
+            }
         }
     }
 
@@ -550,11 +758,12 @@ final class ModInstallerModel: ObservableObject {
         gameReadable = true
         gameWritable = true
         gameAccessStatus = "READ + WRITE OK"
+        gameCandidates = []
         let missing = requiredFolderNames.filter { n in !found.contains(n) }
         gameMissingFolders = missing
-        let prefix = inApp ? "" : "GAME FOLDER LINKED • "
+        let prefix = inApp ? "" : "GAME FOLDER CONNECTED • "
         if missing.isEmpty {
-            statusText = prefix + "GAME FOUND: พบครบ 4 โฟลเดอร์หลัก"
+            statusText = prefix + "GAME FOUND: \(display)"
         } else {
             statusText = prefix + "GAME STRUCTURE INCOMPLETE (ขาด: \(missing.joined(separator: ", ")))"
         }
@@ -577,6 +786,7 @@ final class ModInstallerModel: ObservableObject {
         if let g = gameDir {
             if let detected = Self.detectResourceRoot(g) {
                 let rel = Self.relativePath(of: detected.root, from: documentsURL)
+                gameTotalFiles = Self.countFiles(root: detected.root)
                 applyGame(name: g.lastPathComponent, rootRel: rel, path: documentsURL.appendingPathComponent(rel).path, display: rel, found: detected.found, bookmark: nil, inApp: true)
             } else {
                 gameMessage = "โฟลเดอร์ '\(g.lastPathComponent)' ในโฟลเดอร์แอปไม่มีโฟลเดอร์เกม (Ages, AssetRefs, Databin, Prefab_Characters) ไฟล์ที่พบ: \(Self.topLevelPreview(g))"
@@ -1070,34 +1280,35 @@ final class ModInstallerModel: ObservableObject {
         return out
     }
 
-    /// Auto game detection. Searches the allowed folder and every subfolder up to
-    /// 8 levels deep. A folder is a game folder only when Ages, AssetRefs, Databin
-    /// and Prefab_Characters all exist there and files inside each one can be read.
-    nonisolated static func detectGame(_ url: URL) -> GameDetection {
+    /// Finds every folder inside the allowed location that holds one or more of
+    /// the game folders (Ages, AssetRefs, Databin, Prefab_Characters). Searches
+    /// 8 levels deep. A folder counts as found only when a file inside it can
+    /// really be opened for reading.
+    nonisolated static func detectGameCandidates(_ url: URL) -> [GameCandidate] {
         let fm = FileManager.default
-        var best: (root: URL, found: [String], missing: [String], unreadable: [String], score: Int, depth: Int)?
+        var out: [GameCandidate] = []
         var queue: [(URL, Int)] = [(url.standardizedFileURL, 0)]
         while !queue.isEmpty {
             let (dir, depth) = queue.removeFirst()
-            let present = existingFolders(in: dir)
-            if !present.isEmpty {
+            let requiredPresent = existingFolders(in: dir).filter { requiredFolderNames.contains($0) }
+            if !requiredPresent.isEmpty {
                 var found: [String] = []
                 var unreadable: [String] = []
-                for name in requiredFolderNames where present.contains(name) {
+                for name in requiredFolderNames where requiredPresent.contains(name) {
                     if folderHasReadableFile(dir.appendingPathComponent(name, isDirectory: true)) {
                         found.append(name)
                     } else {
                         unreadable.append(name)
                     }
                 }
-                let missing = requiredFolderNames.filter { !present.contains($0) }
-                let score = found.count
-                if best == nil || score > best!.score || (score == best!.score && depth < best!.depth) {
-                    best = (dir, found, missing, unreadable, score, depth)
-                }
-                if score == requiredFolderNames.count {
-                    return GameDetection(state: .found, root: dir, found: found, missing: [], unreadable: [])
-                }
+                let missing = requiredFolderNames.filter { !requiredPresent.contains($0) }
+                out.append(GameCandidate(
+                    display: relativePath(of: dir, from: url),
+                    found: found,
+                    missing: missing,
+                    unreadable: unreadable,
+                    score: found.count
+                ))
             }
             if depth >= 8 { continue }
             if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
@@ -1107,10 +1318,39 @@ final class ModInstallerModel: ObservableObject {
                 }
             }
         }
-        if let b = best {
-            return GameDetection(state: .incomplete, root: b.root, found: b.found, missing: b.missing, unreadable: b.unreadable)
+        return out.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            let ad = a.display.isEmpty ? 0 : a.display.split(separator: "/").count
+            let bd = b.display.isEmpty ? 0 : b.display.split(separator: "/").count
+            if ad != bd { return ad < bd }
+            return a.display < b.display
         }
-        return GameDetection(state: .notFound, root: nil, found: [], missing: requiredFolderNames, unreadable: [])
+    }
+
+    /// Auto game detection result for one folder. The best candidate is used
+    /// as the game folder only when all 4 required folders hold readable files.
+    nonisolated static func detectGame(_ url: URL) -> GameDetection {
+        let candidates = detectGameCandidates(url)
+        if let best = candidates.first, best.score == requiredFolderNames.count {
+            let root = best.display.isEmpty ? url : url.appendingPathComponent(best.display, isDirectory: true)
+            return GameDetection(state: .found, root: root, found: best.found, missing: [], unreadable: [], candidates: candidates)
+        }
+        if let best = candidates.first {
+            return GameDetection(state: .incomplete, root: nil, found: best.found, missing: best.missing, unreadable: best.unreadable, candidates: candidates)
+        }
+        return GameDetection(state: .notFound, root: nil, found: [], missing: requiredFolderNames, unreadable: [], candidates: [])
+    }
+
+    /// Counts all files inside a folder, at every depth.
+    nonisolated static func countFiles(root: URL) -> Int {
+        let fm = FileManager.default
+        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return 0 }
+        var count = 0
+        for case let url as URL in en {
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if !isDir { count += 1 }
+        }
+        return count
     }
 
     /// True when the folder holds at least one file the app can open for reading.

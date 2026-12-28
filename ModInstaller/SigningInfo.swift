@@ -1,16 +1,24 @@
 import Foundation
 
-/// Reads the entitlements inside the code signature (what iOS uses) and the
-/// embedded provisioning profile. The folder picker only works when the signed
-/// App ID matches the bundle id (or is a wildcard) and the app has the
-/// user-selected file access entitlement.
+/// Reads the App ID that iOS uses for this signed app (from the code signature
+/// and from the embedded provisioning profile) and compares it with the app
+/// Bundle ID.
+///
+/// The Files folder picker returns the picked folder only when the signed App ID
+/// matches the Bundle ID, or when it is a wildcard profile (TEAMID.*). When the
+/// IPA is re-signed with a profile for a different App ID, the picker opens but
+/// tapping OPEN does nothing: documentPicker(_:didPickDocumentsAt:) is never called.
+///
+/// The macOS App Sandbox entitlement com.apple.security.files.user-selected.read-write
+/// does not control folder access on iOS. On iOS the security-scoped URL that the
+/// picker returns carries the permission, so it is not checked here.
 enum SigningInfo {
     struct Info {
         let hasProfile: Bool
         let appID: String?
         let appIDBundlePart: String?
         let signedAppID: String?
-        let hasFileAccess: Bool
+        let profileAppID: String?
         let bundleID: String
 
         var isWildcard: Bool { appIDBundlePart == "*" }
@@ -21,8 +29,19 @@ enum SigningInfo {
             return part != bundleID
         }
 
-        var pickerWarning: Bool {
-            bundleMismatch || !hasFileAccess
+        /// Short Thai text for the UI and error messages. Empty when signing looks correct.
+        var warningText: String {
+            if bundleMismatch {
+                return "App ID ที่เซ็นแอป: \(appIDBundlePart ?? "-")\nBundle ID ของแอป: \(bundleID)\nค่าทั้งสองไม่ตรงกัน ระบบ Files จึงไม่ส่งโฟลเดอร์กลับมาเมื่อกด OPEN\nแก้ไข: ใน ESign เลือก Signed with Apple ID ของคุณเอง (Sign with Apple ID) เพื่อสร้าง Provisioning Profile ให้ตรงกับ Bundle ID นี้"
+            }
+            if appIDBundlePart == nil {
+                return "ไม่พบ application-identifier ในข้อมูลการเซ็นแอป บน iPhone ให้เซ็นแอปด้วย Apple ID ของคุณเองใน ESign"
+            }
+            return ""
+        }
+
+        var diagnosisLine: String {
+            "Signed App ID: \(appID ?? "-") • Bundle ID: \(bundleID) • Profile: \(hasProfile ? "embedded" : "none")"
         }
     }
 
@@ -49,27 +68,20 @@ enum SigningInfo {
             }
             i -= 1
         }
-        // CSMAGIC_EMBEDDED_DER_ENTITLEMENTS = 0xfade7172 (DER only) is not parsed here;
-        // the embedded profile is used as a fallback.
+        // DER-only entitlements are not parsed here; the embedded profile is the fallback.
         return nil
     }
 
     private static func load() -> Info {
         let bundleID = Bundle.main.bundleIdentifier ?? ""
 
-        // 1) Entitlements inside the code signature (CS_ENTITLEMENTS blob):
-        // these are what iOS enforces when the app is signed.
+        // 1) Entitlements inside the code signature: what iOS enforces.
         let signed = signedEntitlements()
         let signedAppID = signed?["application-identifier"] as? String
-        let signedRW = (signed?["com.apple.security.files.user-selected.read-write"] as? Bool) ?? false
-        let signedRO = (signed?["com.apple.security.files.user-selected.read-only"] as? Bool) ?? false
-        let hasSigned = signed != nil
 
         // 2) Embedded provisioning profile.
         var hasProfile = false
         var profileAppID: String?
-        var profileRW = false
-        var profileRO = false
         if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
            let data = try? Data(contentsOf: url),
            let text = String(data: data, encoding: .isoLatin1),
@@ -80,8 +92,6 @@ enum SigningInfo {
            let ent = plist["Entitlements"] as? [String: Any] {
             hasProfile = true
             profileAppID = ent["application-identifier"] as? String
-            profileRW = (ent["com.apple.security.files.user-selected.read-write"] as? Bool) ?? false
-            profileRO = (ent["com.apple.security.files.user-selected.read-only"] as? Bool) ?? false
         }
 
         let appID = signedAppID ?? profileAppID
@@ -89,13 +99,12 @@ enum SigningInfo {
         if let a = appID, let dot = a.firstIndex(of: ".") {
             part = String(a[a.index(after: dot)...])
         }
-        let fileAccess = hasSigned ? (signedRW || signedRO) : (profileRW || profileRO)
         return Info(
             hasProfile: hasProfile,
             appID: appID,
             appIDBundlePart: part,
             signedAppID: signedAppID,
-            hasFileAccess: fileAccess,
+            profileAppID: profileAppID,
             bundleID: bundleID
         )
     }

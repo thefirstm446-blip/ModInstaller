@@ -67,7 +67,7 @@ struct ContentView: View {
             FolderPicker.presentFolder { url in
                 model.scanGame(url: url)
             } onCancel: {
-                model.errorMessage = "ยกเลิกการเลือกโฟลเดอร์"
+                model.statusText = "ยกเลิกการเลือกโฟลเดอร์เกม"
             } onFail: { message in
                 model.errorMessage = message
             }
@@ -85,26 +85,19 @@ struct ContentView: View {
     @ViewBuilder
     private var signingCard: some View {
         let info = SigningInfo.current
-        if info.pickerWarning {
+        if !info.warningText.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Label("สิทธิ์เลือกโฟลเดอร์ไม่ครบ", systemImage: "exclamationmark.triangle.fill")
+                Label("การเซ็นแอป", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.orange)
-                if info.bundleMismatch, let part = info.appIDBundlePart {
-                    Text("App ID ในใบรับรอง: \(part)\nBundle ID ของแอป: \(info.bundleID)\nเซ็นแอปใหม่ใน ESign ด้วยใบรับรอง/โปรไฟล์ที่ตรงกับ Bundle ID นี้ หรือแบบ wildcard (*)")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !info.hasFileAccess {
-                    Text("ใบรับรองไม่มีสิทธิ์ไฟล์ที่ผู้ใช้เลือก (files.user-selected.read-write) จึงอ่านหรือเขียนโฟลเดอร์ที่เลือกไม่ได้")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.85))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Text("ทางเลือก: ใช้ปุ่ม USE APP FOLDER ด้านล่าง")
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.6))
+                Text(info.warningText)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(info.diagnosisLine)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -144,13 +137,16 @@ struct ContentView: View {
                     .foregroundStyle(cyan)
                 Spacer()
                 statusBadge(
-                    ok: model.gameReady,
+                    ok: model.gameConnected,
                     okText: "GAME FOUND",
                     badText: model.gameLinkRestoring ? "SCANNING..." : model.gameDetectionStatus
                 )
             }
             row("GAME DETECTION STATUS", model.gameLinkRestoring ? "SCANNING..." : model.gameDetectionStatus)
+            row("GAME FOLDER CONNECTED", model.gameConnected ? (model.gameName.isEmpty ? model.gameRootDisplay : model.gameName) : "-")
             row("GAME FOLDER LOCATION", model.gameRootDisplay.isEmpty ? "-" : model.gameRootDisplay)
+            row("GAME STRUCTURE DETECTED", model.gameStructureText)
+            row("TOTAL GAME FILES", model.gameTotalFiles > 0 ? "\(model.gameTotalFiles)" : "-")
             row("GAME ACCESS STATUS", model.gameAccessStatus)
             if !model.gameFolders.isEmpty {
                 Text("DETECTED FOLDERS")
@@ -163,6 +159,58 @@ struct ContentView: View {
                     .font(.caption2)
                     .foregroundStyle(.orange.opacity(0.9))
             }
+            if !model.gameCandidates.isEmpty {
+                Text("FOUND MULTIPLE LOCATIONS – TAP THE CORRECT GAME FOLDER")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.orange.opacity(0.95))
+                VStack(spacing: 6) {
+                    ForEach(model.gameCandidates) { candidate in
+                        Button {
+                            model.confirmGameCandidate(candidate)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "folder.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(cyan)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(candidate.label)
+                                        .font(.footnote.monospaced().weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(2)
+                                        .truncationMode(.middle)
+                                    Text("\(candidate.score)/\(requiredFolderNames.count) • \(candidate.found.joined(separator: ", "))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.65))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Text("USE")
+                                    .font(.caption2.weight(.heavy))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(cyan))
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.07)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isWorking || model.gameLinkRestoring)
+                    }
+                }
+            }
+            Button {
+                presentPicker(.game)
+            } label: {
+                Label("SELECT GAME FOLDER", systemImage: "folder.badge.plus")
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(purple)
+            .disabled(model.isWorking || model.gameLinkRestoring)
             Button {
                 if !model.scanGameFolder() {
                     presentPicker(.game)
@@ -173,7 +221,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
             .tint(purple.opacity(0.9))
             .disabled(model.isWorking || model.gameLinkRestoring)
         }
@@ -333,8 +381,8 @@ struct ContentView: View {
             Text("PRE-INSTALL CHECK")
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(.white.opacity(0.55))
-            checkRow("GAME FOLDER FOUND", model.gameReady && model.gameDetectionStatus == "GAME FOUND", badText: "WRITE ACCESS DENIED")
-            checkRow("GAME FOLDER ACCESSIBLE", model.gameReadable, badText: nil)
+            checkRow("GAME FOLDER SELECTED", model.gameConnected, badText: nil)
+            checkRow("GAME FOLDER READABLE", model.gameReadable, badText: model.gameReady ? "READ ACCESS DENIED" : nil)
             checkRow("GAME FOLDER WRITABLE", model.gameWritable, badText: model.gameReady ? "WRITE ACCESS DENIED" : nil)
             checkRow("MOD ZIP IMPORTED", model.modReady, badText: nil)
             checkRow("MOD STRUCTURE VALID", model.modReady && !model.modFolders.isEmpty, badText: nil)
