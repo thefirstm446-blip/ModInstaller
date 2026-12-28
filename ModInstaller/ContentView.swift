@@ -65,7 +65,7 @@ struct ContentView: View {
         switch target {
         case .game:
             FolderPicker.presentFolder { url in
-                model.selectGame(url: url)
+                model.scanGame(url: url)
             } onCancel: {
                 model.errorMessage = "ยกเลิกการเลือกโฟลเดอร์"
             } onFail: { message in
@@ -139,46 +139,43 @@ struct ContentView: View {
     private var gameCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("GAME FOLDER STATUS", systemImage: "folder.fill")
+                Label("GAME DETECTION", systemImage: "folder.fill")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(cyan)
                 Spacer()
                 statusBadge(
                     ok: model.gameReady,
-                    okText: model.gameLinked ? "GAME FOLDER LINKED" : "FOLDER SELECTED",
-                    badText: model.gameLinkRestoring ? "กำลังตรวจสอบ..." : "ยังไม่เลือก"
+                    okText: "GAME FOUND",
+                    badText: model.gameLinkRestoring ? "SCANNING..." : model.gameDetectionStatus
                 )
             }
-            Text(model.gameName.isEmpty ? "ยังไม่ได้เลือกโฟลเดอร์เกม" : model.gameName)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(model.gameName.isEmpty ? .white.opacity(0.45) : .white)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            if !model.gamePath.isEmpty {
-                Text(model.gamePath)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.white.opacity(0.6))
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-            }
+            row("GAME DETECTION STATUS", model.gameLinkRestoring ? "SCANNING..." : model.gameDetectionStatus)
+            row("GAME FOLDER LOCATION", model.gameRootDisplay.isEmpty ? "-" : model.gameRootDisplay)
+            row("GAME ACCESS STATUS", model.gameAccessStatus)
             if !model.gameFolders.isEmpty {
                 Text("DETECTED FOLDERS")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white.opacity(0.55))
                 folderChips(names: model.gameFolders)
             }
+            if !model.gameMissingFolders.isEmpty {
+                Text("ขาด: \(model.gameMissingFolders.joined(separator: ", "))")
+                    .font(.caption2)
+                    .foregroundStyle(.orange.opacity(0.9))
+            }
             Button {
-                presentPicker(.game)
+                if !model.scanGameFolder() {
+                    presentPicker(.game)
+                }
             } label: {
-                Label("SELECT GAME FOLDER", systemImage: "folder")
+                Label("SCAN GAME FOLDER", systemImage: "magnifyingglass")
                     .font(.subheadline.weight(.bold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
             }
             .buttonStyle(.borderedProminent)
             .tint(purple.opacity(0.9))
-            .disabled(model.isWorking)
+            .disabled(model.isWorking || model.gameLinkRestoring)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,17 +185,20 @@ struct ContentView: View {
     private var modCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("MOD FOLDER STATUS", systemImage: "shippingbox.fill")
+                Label("MOD DETECTION", systemImage: "shippingbox.fill")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(cyan)
                 Spacer()
-                statusBadge(ok: model.modReady, okText: "FOLDER SELECTED", badText: "ยังไม่เลือก")
+                statusBadge(ok: model.modReady, okText: model.modMissingFolders.isEmpty ? "MOD STRUCTURE VALID" : "MOD IMPORTED", badText: "MOD NOT IMPORTED")
             }
-            Text(model.modName.isEmpty ? "ยังไม่ได้เลือกโฟลเดอร์ MOD" : model.modName)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(model.modName.isEmpty ? .white.opacity(0.45) : .white)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            row("MOD DETECTION STATUS", model.modReady ? "MOD IMPORTED" : "NO MOD")
+            if !model.modName.isEmpty {
+                Text(model.modName)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             if !model.modPath.isEmpty {
                 Text(model.modPath)
                     .font(.caption2.monospaced())
@@ -236,7 +236,7 @@ struct ContentView: View {
             Button {
                 presentPicker(.mod)
             } label: {
-                Label("IMPORT MOD (ZIP)", systemImage: "doc.zipper")
+                Label("SELECT MOD ZIP", systemImage: "doc.zipper")
                     .font(.subheadline.weight(.bold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -254,7 +254,8 @@ struct ContentView: View {
     private var statsCard: some View {
         HStack(spacing: 12) {
             statTile(title: "TOTAL FILES", value: "\(model.modTotalFiles)", color: cyan)
-            statTile(title: "FILES REPLACED", value: "\(model.replacedCount)/\(model.totalToReplace == 0 ? model.modTotalFiles : model.totalToReplace)", color: purple)
+            statTile(title: "FILES TO REPLACE", value: model.planReady ? "\(model.plannedReplace)" : "-", color: purple)
+            statTile(title: "FILES TO ADD", value: model.planReady ? "\(model.plannedAdd)" : "-", color: cyan)
         }
     }
 
@@ -329,18 +330,34 @@ struct ContentView: View {
 
     private var planCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("MOD SUMMARY")
+            Text("PRE-INSTALL CHECK")
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(.white.opacity(0.55))
-            row("โฟลเดอร์ทั้งหมด", "\(model.modFolderCount)")
-            row("โฟลเดอร์ย่อยทั้งหมด", "\(model.modSubfolderCount)")
-            row("ไฟล์ทั้งหมดใน MOD", "\(model.modTotalFiles)")
-            row("ไฟล์ที่ต้องแทนที่", model.planReady ? "\(model.plannedReplace)" : "-")
-            row("ไฟล์ที่ต้องเพิ่มใหม่", model.planReady ? "\(model.plannedAdd)" : "-")
+            checkRow("GAME FOLDER FOUND", model.gameReady && model.gameDetectionStatus == "GAME FOUND", badText: "WRITE ACCESS DENIED")
+            checkRow("GAME FOLDER ACCESSIBLE", model.gameReadable, badText: nil)
+            checkRow("GAME FOLDER WRITABLE", model.gameWritable, badText: model.gameReady ? "WRITE ACCESS DENIED" : nil)
+            checkRow("MOD ZIP IMPORTED", model.modReady, badText: nil)
+            checkRow("MOD STRUCTURE VALID", model.modReady && !model.modFolders.isEmpty, badText: nil)
+            checkRow("ALL FILES SCANNED", model.planReady && (model.plannedReplace + model.plannedAdd) == model.modTotalFiles && model.modTotalFiles > 0, badText: nil)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground)
+    }
+
+    private func checkRow(_ title: String, _ ok: Bool, badText: String?) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(ok ? .green : .red.opacity(0.85))
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white.opacity(ok ? 0.9 : 0.6))
+            Spacer()
+            Text(ok ? "OK" : (badText ?? "-"))
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(ok ? .green : .orange)
+        }
     }
 
     private func resultCard(_ s: InstallSummary) -> some View {
