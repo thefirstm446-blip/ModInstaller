@@ -85,20 +85,26 @@ struct ContentView: View {
     @ViewBuilder
     private var signingCard: some View {
         let info = SigningInfo.current
-        if info.pickerBlocked {
+        if info.pickerWarning {
             VStack(alignment: .leading, spacing: 6) {
-                Label("หน้าต่างเลือกโฟลเดอร์ใช้ไม่ได้", systemImage: "exclamationmark.triangle.fill")
+                Label("สิทธิ์เลือกโฟลเดอร์ไม่ครบ", systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.orange)
                 if info.bundleMismatch, let part = info.appIDBundlePart {
-                    Text("bundle id (\(info.bundleID)) ไม่ตรงกับ App ID (\(part)) ใน ESign: แก้ Bundle ID เป็น \(part) แล้วเซ็นใหม่")
+                    Text("App ID ในใบรับรอง: \(part)\nBundle ID ของแอป: \(info.bundleID)\nเซ็นแอปใหม่ใน ESign ด้วยใบรับรอง/โปรไฟล์ที่ตรงกับ Bundle ID นี้ หรือแบบ wildcard (*)")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.85))
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("หรือใช้ปุ่ม USE APP FOLDER ด้านล่าง")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.6))
                 }
+                if !info.hasFileAccess {
+                    Text("ใบรับรองไม่มีสิทธิ์ไฟล์ที่ผู้ใช้เลือก (files.user-selected.read-write) จึงอ่านหรือเขียนโฟลเดอร์ที่เลือกไม่ได้")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("ทางเลือก: ใช้ปุ่ม USE APP FOLDER ด้านล่าง")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.6))
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)

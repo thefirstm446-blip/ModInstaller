@@ -16,14 +16,8 @@ enum FolderPicker {
         onCancel: @escaping @MainActor () -> Void,
         onFail: @escaping @MainActor (String) -> Void
     ) {
-        // A re-signed app whose bundle id differs from the profile's App ID never gets
-        // a folder back from iOS: the Open button closes the picker with no result.
-        // Tell the user before opening a picker that cannot work.
-        let signing = SigningInfo.current
-        if signing.pickerBlocked, let part = signing.appIDBundlePart {
-            onFail("เซ็นแอปด้วยใบรับรองไม่ตรงกับ Bundle ID\nApp ID ในใบรับรอง: \(part)\nBundle ID ของแอป: \(signing.bundleID)\n\nแก้ใน ESign: ตอนเซ็นตั้ง Bundle ID เป็น \(part) หรือใช้ใบรับรองแบบ wildcard (*)\nหรือใช้ปุ่ม USE APP FOLDER ด้านล่าง")
-            return
-        }
+        // Always open the picker. The picked folder is checked for real access,
+        // read and write before the app reports anything.
         present(contentTypes: [UTType.folder], asCopy: false, onPick: onPick, onCancel: onCancel, onFail: onFail)
     }
 
@@ -56,6 +50,7 @@ enum FolderPicker {
         coordinator.picker = picker
         active = coordinator
         host.present(picker, animated: true)
+        coordinator.watchDismissal()
     }
 
     fileprivate static func release(_ coordinator: FolderPickerCoordinator) {
@@ -91,6 +86,34 @@ final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate {
         self.onPick = onPick
         self.onCancel = onCancel
         self.onFail = onFail
+    }
+
+    /// If the picker closes without any delegate callback (Open tapped but iOS
+    /// did not hand back a URL), report it instead of waiting forever.
+    func watchDismissal() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            while let self, !self.handled, let picker = self.picker {
+                if picker.presentingViewController == nil {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !self.handled else { return }
+                    self.handled = true
+                    let fail = self.onFail
+                    FolderPicker.release(self)
+                    self.picker = nil
+                    let info = SigningInfo.current
+                    var message = "หน้าต่างเลือกโฟลเดอร์ปิดโดยไม่ส่งโฟลเดอร์กลับมา"
+                    if info.bundleMismatch, let part = info.appIDBundlePart {
+                        message += "\nApp ID ในใบรับรอง: \(part)\nBundle ID ของแอป: \(info.bundleID)\nเซ็นแอปใหม่ด้วยใบรับรองที่ตรงกับ Bundle ID นี้ (หรือแบบ wildcard)"
+                    } else {
+                        message += "\nลองใหม่อีกครั้ง หรือใช้ปุ่ม USE APP FOLDER ด้านล่าง"
+                    }
+                    fail(message)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+        }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
