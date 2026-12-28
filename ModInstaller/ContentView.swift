@@ -128,7 +128,7 @@ struct ContentView: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(cyan)
                 Spacer()
-                statusBadge(ok: model.gameReady, okText: "พร้อม", badText: "ยังไม่เลือก")
+                statusBadge(ok: model.gameReady, okText: "FOLDER SELECTED", badText: "ยังไม่เลือก")
             }
             Text(model.gameName.isEmpty ? "ยังไม่ได้เลือกโฟลเดอร์เกม" : model.gameName)
                 .font(.title3.weight(.semibold))
@@ -173,7 +173,7 @@ struct ContentView: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(cyan)
                 Spacer()
-                statusBadge(ok: model.modReady, okText: "พร้อม", badText: "ยังไม่เลือก")
+                statusBadge(ok: model.modReady, okText: "FOLDER SELECTED", badText: "ยังไม่เลือก")
             }
             Text(model.modName.isEmpty ? "ยังไม่ได้เลือกโฟลเดอร์ MOD" : model.modName)
                 .font(.title3.weight(.semibold))

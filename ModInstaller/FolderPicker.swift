@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// through documentPicker(_:didPickDocumentsAt:).
 @MainActor
 enum FolderPicker {
+    /// Strong reference to the coordinator and the picker until the result is delivered.
     private static var active: FolderPickerCoordinator?
 
     static func present(
@@ -14,24 +15,32 @@ enum FolderPicker {
         onCancel: @escaping @MainActor () -> Void,
         onFail: @escaping @MainActor (String) -> Void
     ) {
+        // A re-signed app whose bundle id differs from the profile's App ID never gets
+        // a folder back from iOS: the Open button closes the picker with no result.
+        // Tell the user before opening a picker that cannot work.
+        let signing = SigningInfo.current
+        if signing.pickerBlocked, let part = signing.appIDBundlePart {
+            onFail("เซ็นแอปด้วยใบรับรองไม่ตรงกับ Bundle ID\nApp ID ในใบรับรอง: \(part)\nBundle ID ของแอป: \(signing.bundleID)\n\nแก้ใน ESign: ตอนเซ็นตั้ง Bundle ID เป็น \(part) หรือใช้ใบรับรองแบบ wildcard (*)\nหรือใช้ปุ่ม USE APP FOLDER ด้านล่าง")
+            return
+        }
         guard let host = topViewController() else {
             onFail("ไม่สามารถเปิดหน้าต่างเลือกโฟลเดอร์ได้ ลองใหม่อีกครั้ง")
             return
         }
-        if host is UIDocumentPickerViewController { return }
-        if active != nil { return }
+        if active?.picker?.presentingViewController != nil { return }
+        active = nil
+
         let coordinator = FolderPickerCoordinator(onPick: onPick, onCancel: onCancel, onFail: onFail)
-        active = coordinator
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder], asCopy: false)
         picker.delegate = coordinator
         picker.allowsMultipleSelection = false
         coordinator.picker = picker
+        active = coordinator
         host.present(picker, animated: true)
-        picker.presentationController?.delegate = coordinator
     }
 
-    fileprivate static func finish() {
-        active = nil
+    fileprivate static func release(_ coordinator: FolderPickerCoordinator) {
+        if active === coordinator { active = nil }
     }
 
     private static func topViewController() -> UIViewController? {
@@ -47,12 +56,13 @@ enum FolderPicker {
 }
 
 @MainActor
-final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate {
     private let onPick: @MainActor (URL) -> Void
     private let onCancel: @MainActor () -> Void
     private let onFail: @MainActor (String) -> Void
     private var handled = false
-    weak var picker: UIDocumentPickerViewController?
+    /// Strong reference: the picker must stay alive until the result is delivered.
+    var picker: UIDocumentPickerViewController?
 
     init(
         onPick: @escaping @MainActor (URL) -> Void,
@@ -68,14 +78,17 @@ final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdapt
         guard !handled else { return }
         handled = true
         let url = urls.first
-        FolderPicker.finish()
-        // Wait for the picker to finish closing before the app reads the folder or shows a message.
+        let pick = onPick
+        let fail = onFail
         Task { @MainActor in
+            // Let the picker finish closing before the app reads the folder or shows a message.
             try? await Task.sleep(nanoseconds: 350_000_000)
+            FolderPicker.release(self)
+            self.picker = nil
             if let url {
-                self.onPick(url)
+                pick(url)
             } else {
-                self.onFail("หน้าต่างเลือกโฟลเดอร์ไม่ได้ส่งโฟลเดอร์กลับมา ลองใหม่อีกครั้ง")
+                fail("หน้าต่างเลือกโฟลเดอร์ไม่ได้ส่งโฟลเดอร์กลับมา ลองใหม่อีกครั้ง")
             }
         }
     }
@@ -83,17 +96,12 @@ final class FolderPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdapt
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         guard !handled else { return }
         handled = true
-        FolderPicker.finish()
+        let cancel = onCancel
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            self.onCancel()
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            FolderPicker.release(self)
+            self.picker = nil
+            cancel()
         }
-    }
-
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        guard !handled else { return }
-        handled = true
-        FolderPicker.finish()
-        onCancel()
     }
 }
