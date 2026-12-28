@@ -2,15 +2,16 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Shows the system document picker for folders only (UTType.folder).
-/// The user opens the wanted folder and taps "Open". The folder URL comes back
+/// Shows the system document picker.
+/// Folder picker: UTType.folder, original folder (not a copy). The folder URL comes back
 /// through documentPicker(_:didPickDocumentsAt:).
+/// MOD import: ZIP file only, copied into the app before reading.
 @MainActor
 enum FolderPicker {
     /// Strong reference to the coordinator and the picker until the result is delivered.
     private static var active: FolderPickerCoordinator?
 
-    static func present(
+    static func presentFolder(
         onPick: @escaping @MainActor (URL) -> Void,
         onCancel: @escaping @MainActor () -> Void,
         onFail: @escaping @MainActor (String) -> Void
@@ -23,6 +24,24 @@ enum FolderPicker {
             onFail("เซ็นแอปด้วยใบรับรองไม่ตรงกับ Bundle ID\nApp ID ในใบรับรอง: \(part)\nBundle ID ของแอป: \(signing.bundleID)\n\nแก้ใน ESign: ตอนเซ็นตั้ง Bundle ID เป็น \(part) หรือใช้ใบรับรองแบบ wildcard (*)\nหรือใช้ปุ่ม USE APP FOLDER ด้านล่าง")
             return
         }
+        present(contentTypes: [UTType.folder], asCopy: false, onPick: onPick, onCancel: onCancel, onFail: onFail)
+    }
+
+    static func presentImport(
+        onPick: @escaping @MainActor (URL) -> Void,
+        onCancel: @escaping @MainActor () -> Void,
+        onFail: @escaping @MainActor (String) -> Void
+    ) {
+        present(contentTypes: [UTType.zip], asCopy: true, onPick: onPick, onCancel: onCancel, onFail: onFail)
+    }
+
+    private static func present(
+        contentTypes: [UTType],
+        asCopy: Bool,
+        onPick: @escaping @MainActor (URL) -> Void,
+        onCancel: @escaping @MainActor () -> Void,
+        onFail: @escaping @MainActor (String) -> Void
+    ) {
         guard let host = topViewController() else {
             onFail("ไม่สามารถเปิดหน้าต่างเลือกโฟลเดอร์ได้ ลองใหม่อีกครั้ง")
             return
@@ -31,7 +50,7 @@ enum FolderPicker {
         active = nil
 
         let coordinator = FolderPickerCoordinator(onPick: onPick, onCancel: onCancel, onFail: onFail)
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: asCopy)
         picker.delegate = coordinator
         picker.allowsMultipleSelection = false
         coordinator.picker = picker

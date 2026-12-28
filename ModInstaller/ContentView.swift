@@ -38,6 +38,7 @@ struct ContentView: View {
                     gameCard
                     modCard
                     statsCard
+                    planCard
                     progressCard
                     installButton
                     if let s = model.installSummary { resultCard(s) }
@@ -61,15 +62,23 @@ struct ContentView: View {
     }
 
     private func presentPicker(_ target: PickerTarget) {
-        FolderPicker.present { url in
-            switch target {
-            case .game: model.selectGame(url: url)
-            case .mod: model.selectMod(url: url)
+        switch target {
+        case .game:
+            FolderPicker.presentFolder { url in
+                model.selectGame(url: url)
+            } onCancel: {
+                model.errorMessage = "ยกเลิกการเลือกโฟลเดอร์"
+            } onFail: { message in
+                model.errorMessage = message
             }
-        } onCancel: {
-            model.errorMessage = "ยกเลิกการเลือกโฟลเดอร์"
-        } onFail: { message in
-            model.errorMessage = message
+        case .mod:
+            FolderPicker.presentImport { url in
+                model.importModZip(url: url)
+            } onCancel: {
+                model.errorMessage = "ยกเลิกการนำเข้า MOD"
+            } onFail: { message in
+                model.errorMessage = message
+            }
         }
     }
 
@@ -217,7 +226,7 @@ struct ContentView: View {
             Button {
                 presentPicker(.mod)
             } label: {
-                Label("SELECT MOD FOLDER", systemImage: "folder.badge.plus")
+                Label("IMPORT MOD (ZIP)", systemImage: "doc.zipper")
                     .font(.subheadline.weight(.bold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -308,32 +317,32 @@ struct ContentView: View {
         .opacity(model.canInstall ? 1 : 0.45)
     }
 
+    private var planCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("MOD SUMMARY")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white.opacity(0.55))
+            row("โฟลเดอร์ทั้งหมด", "\(model.modFolderCount)")
+            row("โฟลเดอร์ย่อยทั้งหมด", "\(model.modSubfolderCount)")
+            row("ไฟล์ทั้งหมดใน MOD", "\(model.modTotalFiles)")
+            row("ไฟล์ที่ต้องแทนที่", model.planReady ? "\(model.plannedReplace)" : "-")
+            row("ไฟล์ที่ต้องเพิ่มใหม่", model.planReady ? "\(model.plannedAdd)" : "-")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBackground)
+    }
+
     private func resultCard(_ s: InstallSummary) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("ติดตั้งสำเร็จ", systemImage: "checkmark.seal.fill")
                 .font(.headline)
                 .foregroundStyle(.green)
+            row("โฟลเดอร์ / โฟลเดอร์ย่อย", "\(s.folderCount) / \(s.subfolderCount)")
             row("ไฟล์ใน MOD ทั้งหมด", "\(s.total)")
             row("แทนที่ไฟล์เดิม", "\(s.replaced)")
-            row("ตรวจสอบความถูกต้อง", "\(s.verified)/\(s.replaced)")
-            if !s.unmatched.isEmpty {
-                Text("ไม่พบไฟล์ปลายทาง \(s.unmatched.count) ไฟล์ (ไม่ได้เขียนทับ):")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.orange)
-                    .padding(.top, 4)
-                ForEach(Array(s.unmatched.prefix(20)), id: \.self) { name in
-                    Text(name)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.orange.opacity(0.9))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                if s.unmatched.count > 20 {
-                    Text("... และอีก \(s.unmatched.count - 20) ไฟล์")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-            }
+            row("เพิ่มไฟล์ใหม่", "\(s.added)")
+            row("ตรวจสอบความถูกต้อง", "\(s.verified)/\(s.replaced + s.added)")
             Text("ปิดเกมให้สนิทแล้วเปิดใหม่เพื่อดูผล")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.6))

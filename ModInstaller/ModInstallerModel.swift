@@ -11,8 +11,10 @@ struct InstallSummary: Identifiable, Sendable {
     let id = UUID()
     let total: Int
     let replaced: Int
+    let added: Int
     let verified: Int
-    let unmatched: [String]
+    let folderCount: Int
+    let subfolderCount: Int
 }
 
 struct RestoreSummary: Identifiable, Sendable {
@@ -35,6 +37,11 @@ final class ModInstallerModel: ObservableObject {
     @Published var modFolders: [FolderStat] = []
     @Published var modMissingFolders: [String] = []
     @Published var modTotalFiles = 0
+    @Published var modFolderCount = 0
+    @Published var modSubfolderCount = 0
+    @Published var plannedReplace = 0
+    @Published var plannedAdd = 0
+    @Published var planReady = false
     @Published var gameName = ""
     @Published var gameReady = false
     @Published var gamePath = ""
@@ -123,14 +130,19 @@ final class ModInstallerModel: ObservableObject {
                 }
                 modFolders = stats
                 modMissingFolders = requiredFolderNames.filter { name in !stats.contains(where: { $0.name == name }) }
+                let dirs = (try? Self.collectDirs(root: currentModURL)) ?? []
+                modFolderCount = dirs.count
+                modSubfolderCount = dirs.filter { $0.contains("/") }.count
             }
         }
         refreshBackups()
         refreshAppFolderListing()
+        if gameReady && modReady { refreshPlan() }
     }
 
     // MARK: - Select MOD folder
 
+    /// Reads a MOD folder (from the folder picker or from the app folder).
     func selectMod(url: URL) {
         guard !isWorking else { return }
         let scoped = url.startAccessingSecurityScopedResource()
@@ -141,61 +153,181 @@ final class ModInstallerModel: ObservableObject {
                 let inside = Self.topLevelPreview(url)
                 throw NSError(domain: "ModInstaller", code: 1, userInfo: [NSLocalizedDescriptionKey: "ไม่พบโฟลเดอร์ MOD ใน '\(url.lastPathComponent)': ต้องมี Ages, AssetRefs, Databin หรือ Prefab_Characters (พบ: \(inside))"])
             }
-            let container = detected.root
-
-            if fm.fileExists(atPath: currentModURL.path) {
-                try fm.removeItem(at: currentModURL)
-            }
-            try fm.createDirectory(at: currentModURL, withIntermediateDirectories: true)
-
-            var stats: [FolderStat] = []
-            var total = 0
-            for name in allFolderNames {
-                let src = container.appendingPathComponent(name, isDirectory: true)
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: src.path, isDirectory: &isDir), isDir.boolValue else { continue }
-                let files = try Self.collectFiles(root: src)
-                let dstRoot = currentModURL.appendingPathComponent(name, isDirectory: true)
-                try fm.createDirectory(at: dstRoot, withIntermediateDirectories: true)
-                for f in files {
-                    let dst = dstRoot.appendingPathComponent(f.rel)
-                    try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
-                    try fm.copyItem(at: f.url, to: dst)
-                }
-                stats.append(FolderStat(name: name, files: files.count))
-                total += files.count
-            }
-            guard total > 0 else {
-                throw NSError(domain: "ModInstaller", code: 3, userInfo: [NSLocalizedDescriptionKey: "โฟลเดอร์ MOD ไม่มีไฟล์"])
-            }
-
-            modName = url.lastPathComponent
-            modPath = container.standardizedFileURL.path
-            modFolders = stats
-            modMissingFolders = requiredFolderNames.filter { name in !stats.contains(where: { $0.name == name }) }
-            modTotalFiles = total
-            modReady = true
-            defaults.set(modName, forKey: modNameKey)
-            defaults.set(modPath, forKey: modPathKey)
+            try loadMod(from: detected.root, displayName: url.lastPathComponent, displayPath: detected.root.standardizedFileURL.path)
             if let bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
                 defaults.set(bookmark, forKey: modBookmarkKey)
             }
-            installSummary = nil
-            restoreSummary = nil
-            errorMessage = nil
-            progress = 0
-            replacedCount = 0
-            totalToReplace = 0
-            statusText = "MOD พร้อม: \(total) ไฟล์ ใน \(stats.count) โฟลเดอร์"
         } catch {
-            modName = ""
-            modPath = ""
-            modReady = false
-            modFolders = []
-            modMissingFolders = []
-            modTotalFiles = 0
+            resetMod()
             errorMessage = "เลือก MOD ไม่สำเร็จ: \(error.localizedDescription)"
+        }
+    }
+
+    /// Imports a MOD from a ZIP file. The ZIP is unpacked into app storage and
+    /// every folder and file inside is kept with its original structure.
+    func importModZip(url: URL) {
+        guard !isWorking else { return }
+        isWorking = true
+        modReady = false
+        errorMessage = nil
+        installSummary = nil
+        restoreSummary = nil
+        statusText = "กำลังแตกไฟล์ ZIP..."
+        let displayName = url.lastPathComponent
+
+        Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let tmp = docs.appendingPathComponent("ImportTmp", isDirectory: true)
+            defer { try? fm.removeItem(at: tmp) }
+            do {
+                if fm.fileExists(atPath: tmp.path) { try fm.removeItem(at: tmp) }
+                let count = try ZipArchive.extract(zipURL: url, to: tmp)
+                guard count > 0 else {
+                    throw NSError(domain: "ModInstaller", code: 5, userInfo: [NSLocalizedDescriptionKey: "ในไฟล์ ZIP ไม่มีไฟล์"])
+                }
+                guard let detected = Self.detectResourceRoot(tmp) else {
+                    throw NSError(domain: "ModInstaller", code: 6, userInfo: [NSLocalizedDescriptionKey: "ไม่พบ Ages, AssetRefs, Databin หรือ Prefab_Characters ใน ZIP (พบ: \(Self.topLevelPreview(tmp)))"])
+                }
+                let container = detected.root
+                await MainActor.run {
+                    do {
+                        try self.loadMod(from: container, displayName: displayName, displayPath: displayName)
+                    } catch {
+                        self.resetMod()
+                        self.errorMessage = "นำเข้า MOD ไม่สำเร็จ: \(error.localizedDescription)"
+                        self.statusText = "นำเข้า MOD ไม่สำเร็จ"
+                    }
+                    self.isWorking = false
+                }
+            } catch {
+                let message = error.localizedDescription
+                await MainActor.run {
+                    self.isWorking = false
+                    self.resetMod()
+                    self.errorMessage = "นำเข้า MOD ไม่สำเร็จ: \(message)"
+                    self.statusText = "นำเข้า MOD ไม่สำเร็จ"
+                }
+            }
+        }
+    }
+
+    private func loadMod(from container: URL, displayName: String, displayPath: String) throws {
+        if fm.fileExists(atPath: currentModURL.path) {
+            try fm.removeItem(at: currentModURL)
+        }
+        try fm.createDirectory(at: currentModURL, withIntermediateDirectories: true)
+
+        var stats: [FolderStat] = []
+        var total = 0
+        for name in allFolderNames {
+            let src = container.appendingPathComponent(name, isDirectory: true)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: src.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let files = try Self.collectFiles(root: src)
+            let dirs = try Self.collectDirs(root: src)
+            let dstRoot = currentModURL.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: dstRoot, withIntermediateDirectories: true)
+            for d in dirs {
+                try fm.createDirectory(at: dstRoot.appendingPathComponent(d), withIntermediateDirectories: true)
+            }
+            for f in files {
+                let dst = dstRoot.appendingPathComponent(f.rel)
+                try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+                try fm.copyItem(at: f.url, to: dst)
+            }
+            stats.append(FolderStat(name: name, files: files.count))
+            total += files.count
+        }
+        guard total > 0 else {
+            throw NSError(domain: "ModInstaller", code: 3, userInfo: [NSLocalizedDescriptionKey: "โฟลเดอร์ MOD ไม่มีไฟล์"])
+        }
+
+        let allDirs = try Self.collectDirs(root: currentModURL)
+        modName = displayName
+        modPath = displayPath
+        modFolders = stats
+        modMissingFolders = requiredFolderNames.filter { name in !stats.contains(where: { $0.name == name }) }
+        modTotalFiles = total
+        modFolderCount = allDirs.count
+        modSubfolderCount = allDirs.filter { $0.contains("/") }.count
+        modReady = true
+        defaults.set(modName, forKey: modNameKey)
+        defaults.set(modPath, forKey: modPathKey)
+        installSummary = nil
+        restoreSummary = nil
+        errorMessage = nil
+        progress = 0
+        replacedCount = 0
+        totalToReplace = 0
+        refreshPlan()
+        statusText = "MOD พร้อม: \(total) ไฟล์ • \(modFolderCount) โฟลเดอร์ (\(modSubfolderCount) โฟลเดอร์ย่อย)"
+    }
+
+    private func resetMod() {
+        modName = ""
+        modPath = ""
+        modReady = false
+        modFolders = []
+        modMissingFolders = []
+        modTotalFiles = 0
+        modFolderCount = 0
+        modSubfolderCount = 0
+        plannedReplace = 0
+        plannedAdd = 0
+        planReady = false
+    }
+
+    /// Counts, for the loaded MOD, how many files will replace an existing game file
+    /// and how many are new files. Shown before install.
+    func refreshPlan() {
+        let inApp = defaults.bool(forKey: gameInAppKey)
+        let bookmark = defaults.data(forKey: gameBookmarkKey)
+        let relRoot = defaults.string(forKey: gameRootRelKey) ?? ""
+        guard modReady, gameReady, inApp || bookmark != nil else {
+            plannedReplace = 0
+            plannedAdd = 0
+            planReady = false
+            return
+        }
+        planReady = false
+        Task.detached(priority: .utility) {
+            var isStale = false
+            var scopedURL: URL?
+            defer { scopedURL?.stopAccessingSecurityScopedResource() }
+            let fm = FileManager.default
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let modRoot = docs.appendingPathComponent("CurrentMod", isDirectory: true)
+            let gameRoot: URL
+            if inApp {
+                gameRoot = docs.appendingPathComponent(relRoot, isDirectory: true)
+            } else {
+                guard let b = bookmark,
+                      let picked = try? URL(resolvingBookmarkData: b, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &isStale) else { return }
+                if picked.startAccessingSecurityScopedResource() { scopedURL = picked }
+                gameRoot = relRoot.isEmpty ? picked : picked.appendingPathComponent(relRoot, isDirectory: true)
+            }
+            guard let files = try? Self.collectFiles(root: modRoot), !files.isEmpty else { return }
+            var replace = 0
+            var add = 0
+            for f in files {
+                var isDir: ObjCBool = false
+                let dst = gameRoot.appendingPathComponent(f.rel)
+                if fm.fileExists(atPath: dst.path, isDirectory: &isDir), !isDir.boolValue {
+                    replace += 1
+                } else {
+                    add += 1
+                }
+            }
+            let r = replace
+            let a = add
+            await MainActor.run {
+                guard self.modReady && self.gameReady else { return }
+                self.plannedReplace = r
+                self.plannedAdd = a
+                self.planReady = true
+            }
         }
     }
 
@@ -212,6 +344,8 @@ final class ModInstallerModel: ObservableObject {
                 throw NSError(domain: "ModInstaller", code: 4, userInfo: [NSLocalizedDescriptionKey: "ไม่ใช่โฟลเดอร์เกม: ไม่พบ Ages, AssetRefs, Databin หรือ Prefab_Characters ใน '\(url.lastPathComponent)' (พบ: \(inside))"])
             }
             let gameRoot = detected.root
+            // Check write permission before install can start.
+            try Self.probeWrite(gameRoot)
             let rel = Self.relativePath(of: gameRoot, from: url)
             let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
             let display = rel.isEmpty ? url.lastPathComponent : url.lastPathComponent + "/" + rel
@@ -219,6 +353,7 @@ final class ModInstallerModel: ObservableObject {
             installSummary = nil
             restoreSummary = nil
             errorMessage = nil
+            refreshPlan()
         } catch {
             errorMessage = "เลือกโฟลเดอร์เกมไม่สำเร็จ: \(error.localizedDescription)"
         }
@@ -246,6 +381,7 @@ final class ModInstallerModel: ObservableObject {
         } else {
             statusText = "โฟลเดอร์เกมถูกต้อง (ขาด: \(missing.joined(separator: ", ")))"
         }
+        refreshPlan()
     }
 
     // MARK: - App folder method (Files app > On My iPhone > MOD Installer)
@@ -342,6 +478,8 @@ final class ModInstallerModel: ObservableObject {
         restoreSummary = nil
         errorMessage = nil
         statusText = "กำลังตรวจสอบไฟล์..."
+        let folderCount = modFolderCount
+        let subfolderCount = modSubfolderCount
 
         Task.detached(priority: .userInitiated) {
             var isStale = false
@@ -378,27 +516,30 @@ final class ModInstallerModel: ObservableObject {
                 guard Self.detectResourceRoot(gameRoot) != nil || Self.existingFolders(in: gameRoot).count > 0 else {
                     throw NSError(domain: "ModInstaller", code: 11, userInfo: [NSLocalizedDescriptionKey: "ไม่พบโครงสร้างโฟลเดอร์เกมในตำแหน่งที่บันทึกไว้"])
                 }
+                // Check write permission before any file is touched.
+                try Self.probeWrite(gameRoot)
 
                 let files = try Self.collectFiles(root: modRoot)
                 let total = files.count
                 if total == 0 {
                     throw NSError(domain: "ModInstaller", code: 12, userInfo: [NSLocalizedDescriptionKey: "ไม่พบไฟล์ในโฟลเดอร์ MOD"])
                 }
+                let modDirs = (try? Self.collectDirs(root: modRoot)) ?? []
 
-                // Match destination files by relative path. Files with no match are reported, not written.
-                var matched: [(rel: String, src: URL, dst: URL)] = []
-                var unmatched: [String] = []
+                // Match by relative path: same path replaces the game file, a new path adds a file.
+                var toReplace: [(rel: String, src: URL, dst: URL)] = []
+                var toAdd: [(rel: String, src: URL, dst: URL)] = []
                 for f in files {
                     let dst = gameRoot.appendingPathComponent(f.rel)
                     var destIsDir: ObjCBool = false
-                    if fm.fileExists(atPath: dst.path, isDirectory: &destIsDir), !destIsDir.boolValue {
-                        matched.append((f.rel, f.url, dst))
+                    if fm.fileExists(atPath: dst.path, isDirectory: &destIsDir) {
+                        if destIsDir.boolValue {
+                            throw NSError(domain: "ModInstaller", code: 17, userInfo: [NSLocalizedDescriptionKey: "ติดตั้งไม่ได้: \(f.rel) ปลายทางเป็นโฟลเดอร์ ไม่ใช่ไฟล์"])
+                        }
+                        toReplace.append((f.rel, f.url, dst))
                     } else {
-                        unmatched.append(f.rel)
+                        toAdd.append((f.rel, f.url, dst))
                     }
-                }
-                guard !matched.isEmpty else {
-                    throw NSError(domain: "ModInstaller", code: 13, userInfo: [NSLocalizedDescriptionKey: "ไม่พบไฟล์ปลายทางที่ตรงกันในเกมเลย (MOD มี \(total) ไฟล์) ตรวจสอบว่าเลือกโฟลเดอร์เกมถูกต้อง"])
                 }
 
                 // Backup original files before overwriting.
@@ -408,7 +549,7 @@ final class ModInstallerModel: ObservableObject {
                 try fm.createDirectory(at: backupFilesDir, withIntermediateDirectories: true)
                 var backedUp: [String] = []
                 do {
-                    for item in matched {
+                    for item in toReplace {
                         let b = backupFilesDir.appendingPathComponent(item.rel)
                         try fm.createDirectory(at: b.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try fm.copyItem(at: item.dst, to: b)
@@ -422,47 +563,62 @@ final class ModInstallerModel: ObservableObject {
                     "session": session,
                     "gameRoot": relRoot,
                     "files": backedUp,
+                    "added": toAdd.map { $0.rel },
                     "createdAt": ISO8601DateFormatter().string(from: Date())
                 ]
                 if let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted]) {
                     try? data.write(to: backupDir.appendingPathComponent("manifest.json"))
                 }
 
+                // Keep the MOD folder structure: create every folder before writing files.
+                for d in modDirs {
+                    try fm.createDirectory(at: gameRoot.appendingPathComponent(d), withIntermediateDirectories: true)
+                }
+
+                let plan: [(rel: String, src: URL, dst: URL, isReplace: Bool)] =
+                    toReplace.map { ($0.rel, $0.src, $0.dst, true) }
+                    + toAdd.map { ($0.rel, $0.src, $0.dst, false) }
                 await MainActor.run {
-                    self.totalToReplace = matched.count
-                    self.statusText = "กำลังแทนที่ไฟล์..."
+                    self.totalToReplace = toReplace.count
+                    self.plannedReplace = toReplace.count
+                    self.plannedAdd = toAdd.count
+                    self.planReady = true
+                    self.statusText = "กำลังติดตั้ง \(total) ไฟล์..."
                 }
 
                 var replaced = 0
+                var added = 0
                 var verified = 0
                 var failures: [String] = []
-                for (index, item) in matched.enumerated() {
+                var writtenAdded: [(rel: String, dst: URL)] = []
+                for (index, item) in plan.enumerated() {
                     do {
-                        // Overwrite the existing file in place: no folder is removed or recreated.
+                        try fm.createDirectory(at: item.dst.deletingLastPathComponent(), withIntermediateDirectories: true)
                         let data = try Data(contentsOf: item.src)
                         try data.write(to: item.dst, options: [])
+                        if !item.isReplace { writtenAdded.append((item.rel, item.dst)) }
                         if fm.contentsEqual(atPath: item.src.path, andPath: item.dst.path) {
                             verified += 1
                         } else {
-                            failures.append("ตรวจสอบไม่ตรง: \(item.rel)")
+                            failures.append("\(item.rel): ตรวจสอบไม่ตรงกับไฟล์ MOD")
                         }
-                        replaced += 1
+                        if item.isReplace { replaced += 1 } else { added += 1 }
                     } catch {
                         failures.append("\(item.rel): \(error.localizedDescription)")
                     }
                     let done = index + 1
-                    let p = Double(done) / Double(max(matched.count, 1))
+                    let p = Double(done) / Double(max(plan.count, 1))
                     await MainActor.run {
                         self.progress = p
                         self.replacedCount = done
-                        self.statusText = "กำลังแทนที่ \(done)/\(matched.count) ไฟล์"
+                        self.statusText = "กำลังติดตั้ง \(done)/\(plan.count) ไฟล์"
                     }
                 }
 
-                if !failures.isEmpty || verified != matched.count {
-                    // Roll back every matched file from backup.
+                if !failures.isEmpty || verified != plan.count {
+                    // Roll back: restore backups, remove files that were newly added.
                     var rollbackFailed = 0
-                    for item in matched {
+                    for item in toReplace {
                         let b = backupFilesDir.appendingPathComponent(item.rel)
                         if let data = try? Data(contentsOf: b), (try? data.write(to: item.dst, options: [])) != nil {
                             // restored
@@ -470,10 +626,15 @@ final class ModInstallerModel: ObservableObject {
                             rollbackFailed += 1
                         }
                     }
+                    for item in writtenAdded {
+                        if (try? fm.removeItem(at: item.dst)) == nil {
+                            rollbackFailed += 1
+                        }
+                    }
                     if rollbackFailed == 0 {
                         try? fm.removeItem(at: backupDir)
                     }
-                    let first = failures.first ?? ""
+                    let first = failures.prefix(5).joined(separator: "\n")
                     let rollbackText = rollbackFailed == 0
                         ? "คืนค่าไฟล์เดิมจาก backup แล้ว"
                         : "คืนค่า backup ไม่สำเร็จ \(rollbackFailed) ไฟล์"
@@ -487,7 +648,14 @@ final class ModInstallerModel: ObservableObject {
                     return
                 }
 
-                let summary = InstallSummary(total: total, replaced: matched.count, verified: verified, unmatched: unmatched)
+                let summary = InstallSummary(
+                    total: total,
+                    replaced: replaced,
+                    added: added,
+                    verified: verified,
+                    folderCount: folderCount,
+                    subfolderCount: subfolderCount
+                )
                 await MainActor.run {
                     self.isWorking = false
                     self.progress = 1
@@ -634,6 +802,18 @@ final class ModInstallerModel: ObservableObject {
         return nil
     }
 
+    /// Writes and removes a small probe file to prove the app can write in this folder.
+    nonisolated static func probeWrite(_ root: URL) throws {
+        let fm = FileManager.default
+        let probe = root.appendingPathComponent(".lunyx_write_test_\(UUID().uuidString.prefix(8))")
+        do {
+            try Data([0x4c, 0x75]).write(to: probe, options: [])
+            try? fm.removeItem(at: probe)
+        } catch {
+            throw NSError(domain: "ModInstaller", code: 34, userInfo: [NSLocalizedDescriptionKey: "ไม่มีสิทธิ์เขียนในโฟลเดอร์ '\(root.lastPathComponent)': \(error.localizedDescription)"])
+        }
+    }
+
     nonisolated static func existingFolders(in root: URL) -> [String] {
         let fm = FileManager.default
         var out: [String] = []
@@ -700,6 +880,23 @@ final class ModInstallerModel: ObservableObject {
             if !rel.isEmpty { out.append((rel, url)) }
         }
         out.sort { $0.rel < $1.rel }
+        return out
+    }
+
+    /// All folders under `root` (relative paths), at every depth.
+    nonisolated static func collectDirs(root: URL) throws -> [String] {
+        let fm = FileManager.default
+        var out: [String] = []
+        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: []) else {
+            return out
+        }
+        for case let url as URL in en {
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if !isDir { continue }
+            let rel = Self.relativePath(of: url, from: root)
+            if !rel.isEmpty { out.append(rel) }
+        }
+        out.sort()
         return out
     }
 
